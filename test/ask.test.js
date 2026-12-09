@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createAskHandler } from "../src/ask.js";
+import { hashIp, readBody, verifyTurnstile } from "../src/guards.js";
+import { buildContext, sourcesOf } from "../src/prompt.js";
+import { createApiReranker, RERANK_URL, rerankUrl, search, searchPipeline } from "../src/search.js";
+
+const SESSION = "123e4567-e89b-42d3-a456-426614174000";
+const site = { siteName: "Example", siteUrl: "https://x.dev", owner: "Pat" };
+
+/** A tiny in-memory stand-in for the collections the handler uses. */
+function fakeDb( { hits = [] } = {} ) {
+	const data = { conversations: new Map(), questions: [], rate_limits: new Map(), pipelines: [] };
+	const collections = {
+		chunks: { aggregate: pipeline => ( data.pipelines.push( pipeline ), { toArray: async () => hits } ) },
+		conversations: {
+			findOne: async ( { _id } ) => data.conversations.get( _id ) ?? null,
+			updateOne: async ( { _id }, update ) => {
+				const doc = data.conversations.get( _id ) ?? { _id, turns: [] };
+				const { $each, $slice } = update.$push.turns;
+				doc.turns = [ ...doc.turns, ...$each ].slice( $slice );
+				data.conversations.set( _id, doc );
+			}
+		},
+		questions: { insertOne: async doc => data.questions.push( doc ) },
+		rate_limits: {
+			findOneAndUpdate: async ( { _id } ) => {
+				const doc = data.rate_limits.get( _id ) ?? { _id, count: 0 };
+				doc.count++;
+				data.rate_limits.set( _id, doc );
+				return doc;
+			}
+		}
+	};
+	return { db: { collection: name => collections[name] }, data };
+}
+
+/** A stand-in for the Anthropic client: streams the given text in two pieces. */
+function fakeAnthropic( text, { stopReason = "end_turn" } = {} ) {
+	const calls = [];
+	return {
+		calls,
+		messages: {
+			stream( params ) {
+				calls.push( params );
+				const half = Math.ceil( text.length / 2 );
+				const events = [ text.slice( 0, half ), text.slice( half ) ].filter( Boolean )
+					.map( t => ( { type: "content_block_delta", delta: { type: "text_delta", text: t } } ) );
+				return {
+					async* [Symbol.asyncIterator]() {
+						yield* events;
+					},
+					finalMessage: async () => ( { stop_reason: stopReason, usage: { input_tokens: 100, output_tokens: 10 } } )
+				};
+			}
+		}
+	};
+}
+
+const post = body => new Request( "http://x.dev/api/ask", { method: "POST", body: JSON.stringify( body ) } );
+
+async function events( response ) {
+	return ( await response.text() ).trim().split( "\n" ).map( l => JSON.parse( l ) );
+}
+
+const hit = ( url, score ) => ( { _id: `${ url }#0`, url, title: "A post", kind: "post", text: "Post text", score } );
+
+describe( "guards", () => {
+	it( "validates the body", () => {
+		assert.deepEqual( readBody( { question: "  Hi?  ", sessionId: SESSION } ), { question: "Hi?", sessionId: SESSION, token: "" } );
+		assert.equal( readBody( { question: "" } ).error, "Ask a question." );
+		assert.match( readBody( { question: "x".repeat( 501 ) } ).error, /500 characters/ );
+		assert.equal( readBody( { question: "Hi", sessionId: "not-a-uuid" } ).sessionId, null );
+	} );
+
+	it( "hashes IPs with a salt", () => {
+		assert.notEqual( hashIp( "1.2.3.4", "a" ), hashIp( "1.2.3.4", "b" ) );
+		assert.equal( hashIp( "1.2.3.4", "a" ).length, 32 );
+	} );
+
+	it( "checks Turnstile tokens with Cloudflare", async () => {
+		const ok = async () => new Response( JSON.stringify( { success: true } ) );
+		const no = async () => new Response( JSON.stringify( { success: false } ) );
+		assert.equal( await verifyTurnstile( "t", { secret: "s", fetchImpl: ok } ), true );
+		assert.equal( await verifyTurnstile( "t", { secret: "s", fetchImpl: no } ), false );
+		assert.equal( await verifyTurnstile( "", { secret: "s", fetchImpl: ok } ), false );
+	} );
+} );
+
+describe( "search and prompt", () => {
+	it( "reranks vector search candidates and keeps the best", () => {
+		const stages = searchPipeline( "q", { index: "i", candidates: 20, keep: 8, rerankModel: "rerank-3" } );
+		assert.deepEqual( stages.map( s => Object.keys( s )[0] ), [ "$vectorSearch", "$rerank", "$addFields", "$limit", "$project" ] );
+		assert.deepEqual( stages[0].$vectorSearch.query, { text: "q" } );
+		assert.equal( stages[1].$rerank.numDocsToRerank, 20 );
+	} );
+
+	it( "reranks through the API: one score per text, in the original order", async () => {
+		const calls = [];
+		const fetchImpl = async ( url, init ) => {
+			calls.push( { url, init } );
+			return Response.json( { object: "list", data: [ { index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.2 } ], usage: { total_tokens: 9 } } );
+		};
+		const rerank = createApiReranker( { apiKey: "k", fetchImpl } );
+		assert.deepEqual( await rerank( "q", [ "a", "b" ] ), [ 0.2, 0.9 ] );
+		assert.equal( calls[0].url, RERANK_URL );
+		assert.equal( calls[0].init.headers.Authorization, "Bearer k" );
+		assert.deepEqual( JSON.parse( calls[0].init.body ), { query: "q", documents: [ "a", "b" ], model: "rerank-3" } );
+		assert.deepEqual( await rerank( "q", [] ), [] );
+		assert.equal( calls.length, 1 ); // no call for no candidates
+	} );
+
+	it( "builds the rerank URL from the endpoint Atlas lists", () => {
+		assert.equal( rerankUrl(), RERANK_URL );
+		assert.equal( rerankUrl( "ai.mongodb.com" ), RERANK_URL );
+		assert.equal( rerankUrl( "eu.ai.mongodb.com" ), "https://eu.ai.mongodb.com/v1/rerank" );
+		assert.equal( rerankUrl( "https://ai.mongodb.com/v1" ), RERANK_URL );
+		assert.equal( rerankUrl( "https://ai.mongodb.com/v1/rerank" ), RERANK_URL );
+	} );
+
+	it( "throws when the rerank API fails, and needs a key", async () => {
+		const rerank = createApiReranker( { apiKey: "k", fetchImpl: async () => Response.json( { detail: "bad key" }, { status: 401 } ) } );
+		await assert.rejects( rerank( "q", [ "a" ] ), /401/ );
+		assert.throws( () => createApiReranker( {} ), /model API key/ );
+	} );
+
+	it( "searches with an API reranker: vector candidates, then the best by rerank score", async () => {
+		const pipelines = [];
+		const candidates = [ "a", "b", "c" ].map( id => ( { _id: id, text: id, score: 0.8 } ) );
+		const chunks = { aggregate: p => ( pipelines.push( p ), { toArray: async () => candidates } ) };
+		const reranker = async ( query, texts ) => texts.map( t => ( { a: 0.1, b: 0.7, c: 0.4 } )[t] );
+		const hits = await search( chunks, "q", { reranker, keep: 2 } );
+		assert.deepEqual( hits.map( h => [ h._id, h.score ] ), [ [ "b", 0.7 ], [ "c", 0.4 ] ] );
+		assert.deepEqual( pipelines[0].map( s => Object.keys( s )[0] ), [ "$vectorSearch", "$addFields", "$limit", "$project" ] );
+		assert.equal( pipelines[0][2].$limit, 20 ); // every candidate goes to the reranker
+	} );
+
+	it( "escapes attributes in the context", () => {
+		assert.match( buildContext( [ { url: "https://x.dev/?a=1&b=\"2\"", title: "<T>", text: "body" } ] ), /url="https:\/\/x\.dev\/\?a=1&amp;b=&quot;2&quot;" title="&lt;T>"/ );
+	} );
+
+	it( "lists each page once", () => {
+		assert.equal( sourcesOf( [ hit( "https://x.dev/a/", 1 ), hit( "https://x.dev/a/", 0.9 ), hit( "https://x.dev/b/", 0.8 ) ] ).length, 2 );
+	} );
+} );
+
+describe( "ask handler", () => {
+	it( "rejects bad requests before doing any work", async () => {
+		const { db } = fakeDb();
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site } );
+		assert.equal( ( await ask( new Request( "http://x.dev", { method: "GET" } ) ) ).status, 405 );
+		assert.equal( ( await ask( post( { question: "" } ) ) ).status, 400 );
+		assert.equal( ( await ask( new Request( "http://x.dev", { method: "POST", body: "{" } ) ) ).status, 400 );
+	} );
+
+	it( "is off when disabled", async () => {
+		const { db } = fakeDb();
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site, enabled: false } );
+		assert.equal( ( await ask( post( { question: "Hi" } ) ) ).status, 503 );
+	} );
+
+	it( "needs a Turnstile token when a secret is set", async () => {
+		const { db } = fakeDb();
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site, turnstileSecret: "s" } );
+		assert.equal( ( await ask( post( { question: "Hi" } ) ) ).status, 403 );
+	} );
+
+	it( "stops a visitor at the daily limit", async () => {
+		const { db } = fakeDb();
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site, options: { dailyLimit: 2 } } );
+		assert.equal( ( await ask( post( { question: "Hi" } ), { ip: "1.1.1.1" } ) ).status, 200 );
+		assert.equal( ( await ask( post( { question: "Hi" } ), { ip: "1.1.1.1" } ) ).status, 200 );
+		assert.equal( ( await ask( post( { question: "Hi" } ), { ip: "1.1.1.1" } ) ).status, 429 );
+		assert.equal( ( await ask( post( { question: "Hi" } ), { ip: "2.2.2.2" } ) ).status, 200 );
+	} );
+
+	it( "answers off-topic questions without calling the LLM", async () => {
+		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.3 ) ] } );
+		const anthropic = fakeAnthropic( "should not be used" );
+		const ask = createAskHandler( { db, anthropic, site } );
+		const out = await events( await ask( post( { question: "Capital of Peru?" } ) ) );
+		assert.equal( anthropic.calls.length, 0 );
+		assert.deepEqual( out.map( e => e.type ), [ "sources", "text", "done" ] );
+		assert.equal( out[2].gated, true );
+		assert.equal( data.questions[0].gated, true );
+	} );
+
+	it( "streams an answer from the relevant chunks and remembers the conversation", async () => {
+		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ), hit( "https://x.dev/b/", 0.4 ) ] } );
+		const anthropic = fakeAnthropic( "It's a post about things." );
+		const ask = createAskHandler( { db, anthropic, site } );
+
+		const out = await events( await ask( post( { question: "What's post A?", sessionId: SESSION } ) ) );
+		assert.deepEqual( out[0], { type: "sources", sources: [ { url: "https://x.dev/a/", title: "A post" } ] } );
+		assert.equal( out.filter( e => e.type === "text" ).map( e => e.text ).join( "" ), "It's a post about things." );
+		assert.deepEqual( out.at( -1 ), { type: "done", gated: false } );
+
+		const params = anthropic.calls[0];
+		assert.equal( params.model, "claude-haiku-5-5" );
+		assert.match( params.messages[0].content, /https:\/\/x\.dev\/a\// );
+		assert.doesNotMatch( params.messages[0].content, /https:\/\/x\.dev\/b\// ); // below the cutoff
+		assert.equal( data.questions[0].usage.input_tokens, 100 );
+
+		// A follow-up sends the earlier turns and searches with the earlier question too
+		await events( await ask( post( { question: "Who wrote it?", sessionId: SESSION } ) ) );
+		assert.deepEqual( anthropic.calls[1].messages.slice( 0, 2 ), [
+			{ role: "user", content: "What's post A?" },
+			{ role: "assistant", content: "It's a post about things." }
+		] );
+		assert.equal( data.pipelines[1][0].$vectorSearch.query.text, "What's post A?\nWho wrote it?" );
+	} );
+
+	it( "answers 503 when the search fails", async () => {
+		const { db } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ) ] } );
+		const reranker = async () => {
+			throw new Error( "Rerank API answered 429" );
+		};
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site, reranker, log: { error() {} } } );
+		assert.equal( ( await ask( post( { question: "Hi" } ) ) ).status, 503 );
+	} );
+
+	it( "says something when the model declines", async () => {
+		const { db } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ) ] } );
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "", { stopReason: "refusal" } ), site } );
+		const out = await events( await ask( post( { question: "Something odd" } ) ) );
+		assert.equal( out.find( e => e.type === "text" ).text, "Sorry, I can't help with that one." );
+	} );
+
+	it( "reports a failure in the stream", async () => {
+		const { db } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ) ] } );
+		const anthropic = { messages: { stream() {
+			throw new Error( "boom" );
+		} } };
+		const ask = createAskHandler( { db, anthropic, site, log: { error() {} } } );
+		const out = await events( await ask( post( { question: "What's post A?" } ) ) );
+		assert.equal( out.at( -1 ).type, "error" );
+	} );
+} );

@@ -1,0 +1,29 @@
+{
+	"name": "mongodb-site-agent",
+	"version": "0.1.0",
+	"private": true,
+	"description": "An open-source Q&A agent for a personal or company website, using MongoDB Atlas automated embedding, Claude and Netlify Functions",
+	"type": "module",
+	"scripts": {
+		"audit:repos": "node scripts/audit-repos.js",
+		"create-index": "node --env-file=.env scripts/create-index.js",
+		"ingest": "node --env-file=.env scripts/ingest.js",
+		"lint": "eslint . --cache",
+		"test": "node --test 'test/*.test.js'",
+		"tune": "node --env-file=.env scripts/tune.js"
+	},
+	"engines": {
+		"node": ">=24"
+	},
+	"author": "David Neal",
+	"license": "MIT",
+	"dependencies": {
+		"@anthropic-ai/sdk": "^1.18.0",
+		"mongodb": "^7.10.0"
+	},
+	"devDependencies": {
+		"eslint": "^10.16.0",
+		"eslint-config-reverentgeek": "^7.2.6"
+	},
+	"packageManager": "pnpm@12.28.0+sha512.1dbe73bc3b975a92803cb58b5e65e761ac22e60990e6bc5b5d89b73df616eec74aaee5f83290ddd628fec2988fe869fbfb88117f68a2c86c5d125bdab7321369"
+}

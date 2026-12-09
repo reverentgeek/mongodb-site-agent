@@ -1,0 +1,6 @@
+{
+	"fields": [
+		{ "type": "autoEmbed", "modality": "text", "path": "text", "model": "voyage-4" },
+		{ "type": "filter", "path": "kind" }
+	]
+}

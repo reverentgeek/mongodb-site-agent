@@ -1,0 +1,143 @@
+# mongodb-site-agent
+
+An open-source Q&A agent for a personal or company website. Visitors ask questions about the site and its GitHub projects, and get short answers with links to the sources.
+
+(The name is a placeholder.)
+
+## How it works
+
+- **MongoDB Atlas automated embedding** turns the stored text and each question into vectors with a Voyage model that MongoDB hosts. There's no embedding code and no Voyage API key.
+- **Ingestion** reads the site through its [`llms.txt`](https://llmstxt.org/) and a GitHub account through the GitHub API. It splits everything into chunks and writes the ones that changed to a `chunks` collection.
+- **The ask function** is a web-standard `(Request) => Response` handler, ready for a Netlify Function. It passes the question as text to `$vectorSearch`, reranks the candidates with Atlas native reranking (`$rerank`) or, on a free cluster, the Atlas Rerank API, skips the LLM when nothing on the site matches well enough, and has Claude Haiku 5.5 answer from the matching chunks, streamed.
+
+```text
+site llms.txt + GitHub API -> ingest.js -> MongoDB `chunks` (Atlas embeds `text`)
+question -> /api/ask -> guards -> $vectorSearch -> rerank -> score gate -> Claude -> answer + source links
+```
+
+## Status
+
+Work in progress. Done so far:
+
+- [x] Atlas vector index definition (`atlas/index.json`)
+- [x] Ingestion: site pages from `llms.txt`, GitHub READMEs, a projects overview, and generated summaries for repositories with thin READMEs
+- [x] A GitHub README audit (`scripts/audit-repos.js`)
+- [x] The ask function (`src/ask.js`, with `examples/netlify/ask.js`)
+- [x] A first tuning run of the cutoff with and without reranking (`scripts/tune.js`)
+- [ ] The chat widget
+- [ ] Tuning with real logged questions
+
+## Setup
+
+You need Node.js 24 or newer and a MongoDB Atlas cluster. Automated embedding works on every tier, including the free M0, but M0 without a payment method allows only 3 vector queries a minute, and a dedicated cluster (M10 and up) needs storage auto-scaling turned on, or creating the index fails. Use a database of its own (for example `site-agent`): the agent creates `chunks`, `conversations`, `questions` and `rate_limits` collections there. Native reranking (the `$rerank` stage) needs MongoDB 9.0 or later, with Native Reranking turned on in Project Settings, and `rerank-3` needs a dedicated cluster. Free clusters run MongoDB 8.0, so on one, rerank through the Atlas Rerank API instead: create a model API key in Atlas, set it as `RERANK_API_KEY` and the endpoint listed with it as `RERANK_API_ENDPOINT`, and pass `createApiReranker()` to the handler (the Netlify example does this when the variable is set). The API serves the same models, `rerank-3` included, with the same scores.
+
+```sh
+pnpm install
+cp .env.example .env   # then fill it in
+```
+
+| Variable | What it's for |
+| --- | --- |
+| `SITE_URL` | The site to index. It needs an `llms.txt`. |
+| `GITHUB_USER` | The GitHub account whose public repositories to index |
+| `GITHUB_TOKEN` | Optional, but without one GitHub allows only 60 requests an hour. `gh auth token` works. |
+| `MONGODB_URI` | The Atlas connection string |
+| `MONGODB_DB` | Database name (default `site_agent`). Give the agent a database of its own. |
+| `ANTHROPIC_API_KEY` | For the repository summaries and the answers |
+| `TURNSTILE_SECRET` | Cloudflare Turnstile secret key; when set, every question needs a valid token |
+| `IP_HASH_SALT` | Any random string, used to hash visitors' IP addresses |
+| `AGENT_ENABLED` | `true` to turn the assistant on (the Netlify example's kill switch) |
+
+### Create the vector index
+
+`pnpm run create-index` creates the `chunks` collection and a Vector Search index named `chunks_auto` from [`atlas/index.json`](atlas/index.json), then waits until it can be queried. It only creates what's missing. The index embeds the `text` field with `voyage-4` and allows filtering on `kind`:
+
+```json
+{
+	"fields": [
+		{ "type": "autoEmbed", "modality": "text", "path": "text", "model": "voyage-4" },
+		{ "type": "filter", "path": "kind" }
+	]
+}
+```
+
+Atlas embeds documents in the background as they're written. It re-embeds a document only when its `text` changes.
+
+## Ingestion
+
+```sh
+node --env-file=.env scripts/ingest.js --dry-run --out chunks.json   # look first: no database, no Claude calls
+node --env-file=.env scripts/ingest.js                               # write to MongoDB
+node --env-file=.env scripts/ingest.js --only github                 # one source
+```
+
+What it does:
+
+1. **Site:** reads `llms.txt`, fetches each page's Markdown copy, and splits it at headings into chunks of about 300 to 800 tokens. Long code samples are dropped, and images are replaced by their alt text (a gallery becomes one line).
+2. **GitHub:** skips forks. Each README becomes chunks, with the repository's description in front. The profile README (`user/user`) is included.
+3. **Projects overview:** one line per repository, grouped by language, so the agent can answer "What has this person built?" Vector search returns only the closest few chunks, so a question about everything needs a chunk that lists everything.
+4. **Summaries:** a repository whose README is missing or under 500 bytes gets a short summary from Claude Haiku 5.5, written from its description, file list, manifest and main source file. Summaries are marked `generated: true` and reused until the repository is pushed to again (or the prompt's `SUMMARY_VERSION` changes).
+5. **Writes only what changed:** each chunk has a hash of its text. Unchanged chunks aren't written (so they aren't re-embedded), and chunks for removed pages are deleted. A page that returns 404 or 410 is treated as removed; any other error stops the run, and a source that returns nothing is skipped, so a deploy hiccup can't delete pages that still exist.
+
+A chunk looks like this:
+
+```json
+{
+	"_id": "https://example.com/some-post/#2",
+	"source": "site",
+	"kind": "post",
+	"url": "https://example.com/some-post/",
+	"title": "Some Post",
+	"section": "Setting up the project",
+	"text": "Blog post: Some Post. Section: Setting up the project.\n\n## Setting up the project\n\n...",
+	"hash": "sha256:...",
+	"updatedAt": "2026-12-08T17:02:11.000Z"
+}
+```
+
+`kind` is `post`, `page`, `archive` (the `Optional` section of `llms.txt`), `repo`, `projects` or `profile`.
+
+## The ask function
+
+`createAskHandler()` in [`src/ask.js`](src/ask.js) returns a `(request, { ip }) => Response` function. [`examples/netlify/ask.js`](examples/netlify/ask.js) wraps it as a Netlify Function at `/api/ask`, with Netlify's per-minute rate limit.
+
+For each `POST { question, sessionId, token }` it:
+
+1. Checks the kill switch, the input (up to 500 characters), the Cloudflare Turnstile token (when `TURNSTILE_SECRET` is set) and a daily limit per salted IP hash.
+2. Loads the conversation's last few turns, so follow-ups like "How do I run it?" work. The search uses the previous question too.
+3. Finds 20 candidates with `$vectorSearch`, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
+4. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call.
+5. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`).
+6. Logs the question, top score, timing and token usage to `questions`. Conversations, logs and rate-limit counters expire through TTL indexes (`pnpm run create-index` creates them).
+
+Try it without Netlify (Turnstile is skipped):
+
+```sh
+node --env-file=.env scripts/ask.js "What is this site about?"
+node --env-file=.env scripts/ask.js --session <uuid> "Tell me more"
+```
+
+To choose the cutoff, run the test questions in `test/questions.json` and compare scores:
+
+```sh
+pnpm run tune -- --rerank   # or --api, to rerank through the API with RERANK_API_KEY
+```
+
+## Audit your GitHub repositories first
+
+Better READMEs make better answers than generated summaries do. This lists the public, non-fork, non-archived repositories with a missing or thin README, no description, or no topics:
+
+```sh
+GITHUB_TOKEN=$(gh auth token) node scripts/audit-repos.js your-github-user
+```
+
+## Development
+
+```sh
+pnpm test
+pnpm run lint
+```
+
+## License
+
+[MIT](LICENSE)
