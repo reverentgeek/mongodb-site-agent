@@ -16,6 +16,21 @@ describe( "chunking", () => {
 		assert.match( sections[0].text, /# not a heading/ );
 	} );
 
+	it( "names a section by its heading path, in plain text", () => {
+		const sections = splitSections( "# Speaking\n\nIntro\n\n## Featured *talks*\n\nA few.\n\n### [Talk one](https://x.dev/one)\n\nAbout one.\n\n## Past events\n\nMany." );
+		assert.deepEqual( sections.map( s => s.heading ), [ "Speaking", "Featured talks", "Featured talks > Talk one", "Past events" ] );
+	} );
+
+	it( "joins a heading with no text to the section after it", () => {
+		const md = "# Speaking\n\nIntro\n\n## Featured Talks\n\n### Talk one\n\nAbout one.";
+		const sections = splitSections( md );
+		assert.deepEqual( sections.map( s => s.heading ), [ "Speaking", "Featured Talks > Talk one" ] );
+		assert.match( sections[1].text, /^## Featured Talks\n\n### Talk one\n\nAbout one\.$/ );
+		assert.doesNotMatch( sections[0].text, /Featured/ );
+		// A heading at the very end still comes through
+		assert.equal( splitSections( "# A\n\ntext\n\n## Last" ).at( -1 ).heading, "Last" );
+	} );
+
 	it( "drops long code blocks and keeps short ones", () => {
 		const long = `\`\`\`js\n${ "x;\n".repeat( 40 ) }\`\`\``;
 		assert.equal( dropLongCode( `before\n${ long }\nafter` ), "before\n(A long code sample is omitted here.)\nafter" );
@@ -35,6 +50,9 @@ describe( "chunking", () => {
 	it( "labels the text with its kind, title and section", () => {
 		assert.equal( chunkText( { kind: "post", title: "Hello", section: "Setup", body: "Body" } ), "Blog post: Hello. Section: Setup.\n\nBody" );
 		assert.equal( chunkText( { kind: "page", title: "Hello", section: "Hello", body: "Body" } ), "Page: Hello.\n\nBody" );
+		assert.equal( chunkText( { kind: "page", title: "Talks", section: "", body: "Body", owner: "Pat" } ), "Page on Pat's website: Talks.\n\nBody" );
+		assert.equal( chunkText( { kind: "post", title: "Hello", section: "", body: "Body", owner: "Pat" } ), "Blog post by Pat: Hello.\n\nBody" );
+		assert.equal( chunkText( { kind: "projects", title: "Pat's GitHub projects", section: "", body: "Body", owner: "Pat" } ), "GitHub projects: Pat's GitHub projects.\n\nBody" );
 	} );
 } );
 

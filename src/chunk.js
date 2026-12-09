@@ -53,23 +53,58 @@ export function describeImages( markdown ) {
 		.replace( /\uE000([^\uE000]*)\uE000/g, ( _, alt ) => ( alt ? `(Image: ${ alt })` : "" ) );
 }
 
-/** Splits Markdown into sections at headings (levels 1 to 3), ignoring lines inside code fences. */
+/** A heading as plain text: links become their text, and emphasis and code marks go. */
+export function plainHeading( heading ) {
+	return heading
+		.replace( /!?\[([^\]]*)\]\([^)]*\)/g, "$1" )
+		.replace( /(\*\*|__|\*|_|`)(.+?)\1/g, "$2" )
+		.replace( /<[^>]+>/g, "" )
+		.trim();
+}
+
+/**
+ * Splits Markdown into sections at headings (levels 1 to 3), ignoring lines inside code
+ * fences. Each section's `heading` is its path below the title ("Featured talks > Talk
+ * name"), so a chunk that starts in a subsection still says what it's part of. A heading
+ * with no text of its own (one followed straight away by a subheading) joins the section
+ * after it, not the chunk before it, where it would look like an empty section.
+ */
 export function splitSections( markdown ) {
-	const sections = [];
+	const raw = [];
 	let current = { heading: "", lines: [] };
+	const path = [];
 	let inFence = false;
 	for ( const line of markdown.split( "\n" ) ) {
 		if ( /^\s*(`{3,}|~{3,})/.test( line ) ) inFence = !inFence;
 		const heading = !inFence && line.match( /^(#{1,3})\s+(.+?)\s*#*\s*$/ );
 		if ( heading ) {
-			if ( current.heading || current.lines.some( l => l.trim() ) ) sections.push( current );
-			current = { heading: heading[2], level: heading[1].length, lines: [ line ] };
+			raw.push( current );
+			const level = heading[1].length;
+			path.length = level - 1;
+			path[level - 1] = plainHeading( heading[2] );
+			// Below the title (level 1), the path names the section; the title is the document's
+			const below = path.slice( 1 ).filter( Boolean );
+			current = { heading: below.length ? below.join( " > " ) : path[0], lines: [ line ], headingOnly: true };
 		} else {
 			current.lines.push( line );
+			if ( line.trim() ) current.headingOnly = false;
 		}
 	}
-	if ( current.heading || current.lines.some( l => l.trim() ) ) sections.push( current );
-	return sections.map( s => ( { heading: s.heading, text: s.lines.join( "\n" ).trim() } ) ).filter( s => s.text );
+	raw.push( current );
+
+	const sections = [];
+	let carry = [];
+	for ( const section of raw ) {
+		if ( !section.heading && !section.lines.some( l => l.trim() ) ) continue;
+		if ( section.headingOnly ) {
+			carry.push( ...section.lines );
+			continue;
+		}
+		sections.push( { heading: section.heading, text: [ ...carry, ...section.lines ].join( "\n" ).trim() } );
+		carry = [];
+	}
+	if ( carry.length ) sections.push( { heading: plainHeading( carry[0].replace( /^#+\s*/, "" ) ), text: carry.join( "\n" ).trim() } );
+	return sections.filter( s => s.text );
 }
 
 /** Packs pieces into parts of at most maxTokens, joined by `separator`. */
@@ -123,9 +158,20 @@ export function chunkMarkdown( markdown, { minTokens = MIN_TOKENS, maxTokens = M
 
 const KIND_LABELS = { post: "Blog post", page: "Page", archive: "Page", repo: "GitHub repository", projects: "GitHub projects", profile: "GitHub profile" };
 
+// With the owner's name in the label, first-person pages ("I've given this talk...") match
+// questions that name the owner ("What does David speak about?"). Without it, a page that
+// never says its author's name loses to one that does, like a resume.
+const OWNED_LABELS = {
+	post: owner => `Blog post by ${ owner }`,
+	page: owner => `Page on ${ owner }'s website`,
+	archive: owner => `Page on ${ owner }'s website`,
+	repo: owner => `${ owner }'s GitHub repository`
+};
+
 /** The text that gets embedded: a one-line label for context, then the chunk's Markdown. */
-export function chunkText( { kind, title, section, body } ) {
-	const label = [ `${ KIND_LABELS[kind] ?? "Page" }: ${ title }.` ];
+export function chunkText( { kind, title, section, body, owner } ) {
+	const kindLabel = owner && OWNED_LABELS[kind] ? OWNED_LABELS[kind]( owner ) : KIND_LABELS[kind] ?? "Page";
+	const label = [ `${ kindLabel }: ${ title }.` ];
 	if ( section && section !== title ) label.push( `Section: ${ section }.` );
 	return `${ label.join( " " ) }\n\n${ body }`;
 }

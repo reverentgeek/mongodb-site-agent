@@ -5,7 +5,8 @@
 //   node scripts/ingest.js                               # writes to MONGODB_URI
 //   node scripts/ingest.js --only github                 # one source
 //
-// Settings come from flags or the environment: SITE_URL, GITHUB_USER, GITHUB_TOKEN,
+// Settings come from flags or the environment: SITE_URL, GITHUB_USER, OWNER_NAME (--owner:
+// the name that labels each chunk, like "Page on Pat's website"), GITHUB_TOKEN,
 // MONGODB_URI, MONGODB_DB (default "site_agent"), ANTHROPIC_API_KEY (for summaries).
 
 import { writeFile } from "node:fs/promises";
@@ -21,6 +22,7 @@ const { values: args } = parseArgs( {
 	options: {
 		site: { type: "string", default: process.env.SITE_URL },
 		github: { type: "string", default: process.env.GITHUB_USER },
+		owner: { type: "string", default: process.env.OWNER_NAME },
 		only: { type: "string" },
 		"dry-run": { type: "boolean", default: false },
 		"no-summaries": { type: "boolean", default: false },
@@ -46,7 +48,7 @@ const results = {};
 try {
 	if ( args.site && wants( "site" ) ) {
 		const pages = await fetchSite( args.site, { log } );
-		results.site = siteChunks( pages );
+		results.site = siteChunks( pages, { owner: args.owner } );
 		log( `site: ${ pages.length } pages, ${ results.site.length } chunks` );
 	}
 
@@ -55,6 +57,7 @@ try {
 		const github = await githubChunks( {
 			github: createGitHub(),
 			user: args.github,
+			owner: args.owner,
 			summarize,
 			previousSummaries: store ? await store.summaries() : new Map(),
 			log

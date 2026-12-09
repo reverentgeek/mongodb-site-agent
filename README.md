@@ -40,6 +40,7 @@ cp .env.example .env   # then fill it in
 | --- | --- |
 | `SITE_URL` | The site to index. It needs an `llms.txt`. |
 | `GITHUB_USER` | The GitHub account whose public repositories to index |
+| `OWNER_NAME` | Your name, for each chunk's label ("Page on Pat's website: ..."). Questions name you, and pages written in the first person don't, so without it those pages lose to ones that say your name |
 | `GITHUB_TOKEN` | Optional, but without one GitHub allows only 60 requests an hour. `gh auth token` works. |
 | `MONGODB_URI` | The Atlas connection string |
 | `MONGODB_DB` | Database name (default `site_agent`). Give the agent a database of its own. |
@@ -73,7 +74,7 @@ node --env-file=.env scripts/ingest.js --only github                 # one sourc
 
 What it does:
 
-1. **Site:** reads `llms.txt`, fetches each page's Markdown copy, and splits it at headings into chunks of about 300 to 800 tokens. Long code samples are dropped, and images are replaced by their alt text (a gallery becomes one line).
+1. **Site:** reads `llms.txt`, fetches each page's Markdown copy, and splits it at headings into chunks of about 300 to 800 tokens. Long code samples are dropped, and images are replaced by their alt text (a gallery becomes one line). A heading with no text of its own goes with the section after it, and each chunk is labeled with its page, its heading path ("Featured Talks > Talk name") and, with `OWNER_NAME`, your name.
 2. **GitHub:** skips forks. Each README becomes chunks, with the repository's description in front. The profile README (`user/user`) is included.
 3. **Projects overview:** one line per repository, grouped by language, so the agent can answer "What has this person built?" Vector search returns only the closest few chunks, so a question about everything needs a chunk that lists everything.
 4. **Summaries:** a repository whose README is missing or under 500 bytes gets a short summary from Claude Haiku 5.5, written from its description, file list, manifest and main source file. Summaries are marked `generated: true` and reused until the repository is pushed to again (or the prompt's `SUMMARY_VERSION` changes).
@@ -89,7 +90,7 @@ A chunk looks like this:
 	"url": "https://example.com/some-post/",
 	"title": "Some Post",
 	"section": "Setting up the project",
-	"text": "Blog post: Some Post. Section: Setting up the project.\n\n## Setting up the project\n\n...",
+	"text": "Blog post by Pat: Some Post. Section: Setting up the project.\n\n## Setting up the project\n\n...",
 	"hash": "sha256:...",
 	"updatedAt": "2026-12-08T17:02:11.000Z"
 }
