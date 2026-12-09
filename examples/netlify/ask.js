@@ -7,7 +7,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { MongoClient } from "mongodb";
-import { createApiReranker, createAskHandler } from "../../src/index.js"; // from your copy of this package
+import { createApiReranker, createAskHandler } from "mongodb-site-agent"; // pnpm add github:reverentgeek/mongodb-site-agent#v0.1.0
 
 // Created outside the handler so warm invocations reuse the connection. Assumes low,
 // bursty traffic: each function instance serves one request at a time.

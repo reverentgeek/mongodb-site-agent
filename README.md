@@ -101,6 +101,18 @@ A chunk looks like this:
 
 `createAskHandler()` in [`src/ask.js`](src/ask.js) returns a `(request, { ip }) => Response` function. [`examples/netlify/ask.js`](examples/netlify/ask.js) wraps it as a Netlify Function at `/api/ask`, with Netlify's per-minute rate limit.
 
+Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
+
+```sh
+pnpm add github:reverentgeek/mongodb-site-agent#v0.1.0
+```
+
+```js
+import { createApiReranker, createAskHandler } from "mongodb-site-agent";
+```
+
+The package is the handler and search code in `src/`. Ingestion, the index script and tuning run from a clone of this repo.
+
 For each `POST { question, sessionId, token }` it:
 
 1. Checks the kill switch, the input (up to 500 characters), the Cloudflare Turnstile token (when `TURNSTILE_SECRET` is set) and a daily limit per salted IP hash.

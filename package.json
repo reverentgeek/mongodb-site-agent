@@ -4,6 +4,13 @@
 	"private": true,
 	"description": "An open-source Q&A agent for a personal or company website, using MongoDB Atlas automated embedding, Claude and Netlify Functions",
 	"type": "module",
+	"exports": {
+		".": "./src/index.js"
+	},
+	"files": [
+		"src"
+	],
+	"repository": "github:reverentgeek/mongodb-site-agent",
 	"scripts": {
 		"audit:repos": "node scripts/audit-repos.js",
 		"create-index": "node --env-file=.env scripts/create-index.js",
