@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Site agent widget example</title>
+	<!-- From an installed package, these are node_modules/mongodb-site-agent/widget/... -->
+	<link rel="stylesheet" href="../../widget/agent.css">
+	<style>
+		body { font-family: system-ui, sans-serif; margin: 2rem; }
+		.ask { position: fixed; right: 1.25rem; bottom: 1.25rem; padding: 0.75rem 1rem; border: 2px solid #3a3a3a; border-radius: 999px; background: #6fc2ff; font: inherit; font-weight: 700; cursor: pointer; }
+		.ask.is-open { visibility: hidden; }
+	</style>
+</head>
+<body>
+	<h1>My site</h1>
+	<p>The button in the corner opens the chat panel. Without an ask function behind <code>/api/ask</code>, questions get an error message.</p>
+	<button type="button" class="ask" aria-controls="agent-panel" aria-expanded="false">Ask about this site</button>
+	<script type="module">
+		import { createSiteAgent } from "../../widget/agent.js";
+
+		const launcher = document.querySelector( ".ask" );
+		const agent = createSiteAgent( {
+			launcher,
+			endpoint: "/api/ask",
+			subtitle: "From my posts and projects",
+			suggestions: [ "What do you write about?", "What are your favorite projects?" ]
+		} );
+		launcher.addEventListener( "click", agent.toggle );
+	</script>
+</body>
+</html>

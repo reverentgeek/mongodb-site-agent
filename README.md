@@ -10,6 +10,8 @@ An open-source Q&A agent for a personal or company website. Visitors ask questio
 - **Ingestion** reads the site through its [`llms.txt`](https://llmstxt.org/) and a GitHub account through the GitHub API. It splits everything into chunks and writes the ones that changed to a `chunks` collection.
 - **The ask function** is a web-standard `(Request) => Response` handler, ready for a Netlify Function. It finds candidates with `$vectorSearch`, or with hybrid search (`$rankFusion` of `$vectorSearch` and full-text `$search`) so names the embedding model doesn't know still match, reranks the candidates with Atlas native reranking (`$rerank`) or, on a free cluster, the Atlas Rerank API, skips the LLM when nothing on the site matches well enough, and has Claude Haiku 5.5 answer from the matching chunks, streamed.
 
+- **The chat widget** is a panel in plain browser JavaScript that streams the answers, with their sources, into speech bubbles.
+
 ```text
 site llms.txt + GitHub API -> ingest.js -> MongoDB `chunks` (Atlas embeds `text`)
 question -> /api/ask -> guards -> $vectorSearch (+ $search) -> rerank -> score gate -> Claude -> answer + source links
@@ -25,7 +27,7 @@ Work in progress. Done so far:
 - [x] The ask function (`src/ask.js`, with `examples/netlify/ask.js`)
 - [x] A first tuning run of the cutoff with and without reranking (`scripts/tune.js`)
 - [x] Hybrid search (`$rankFusion` of vector and full-text search) and a keyword eval (`scripts/eval-keywords.js`)
-- [ ] The chat widget
+- [x] The chat widget (`widget/`)
 - [ ] Tuning with real logged questions
 
 ## Setup
@@ -122,14 +124,14 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.1.0
+pnpm add github:reverentgeek/mongodb-site-agent#v0.3.0
 ```
 
 ```js
 import { createApiReranker, createAskHandler } from "mongodb-site-agent";
 ```
 
-The package is the handler and search code in `src/`. Ingestion, the index script and tuning run from a clone of this repo.
+The package is the handler and search code in `src/` and the chat widget in `widget/`. Ingestion, the index script, and tuning run from a clone of this repo.
 
 For each `POST { question, sessionId, token }` it:
 
@@ -175,6 +177,43 @@ It adds about 30 to 75 ms a question. A keyword weight of 0.5 was no better than
 pnpm run eval -- --api            # vector search
 pnpm run eval -- --api --hybrid   # hybrid search
 ```
+
+## The chat widget
+
+[`widget/agent.js`](widget/agent.js) is the chat panel: plain browser JavaScript with no framework and no build step. It opens beside a button you supply, sends each question to the ask function, and streams the answer into a speech bubble, with the source links under it. Answers are rendered from a small Markdown subset straight into DOM nodes, never as HTML, and only `http` and `https` links become links. The conversation lasts as long as the browser tab, so it survives moving between pages. Its styles are in [`widget/agent.css`](widget/agent.css).
+
+```js
+import { createSiteAgent } from "mongodb-site-agent/widget";
+import "mongodb-site-agent/widget/agent.css"; // with a bundler; or link the file
+
+const launcher = document.querySelector( "#ask" );
+const agent = createSiteAgent( {
+	launcher,
+	subtitle: "From my posts and projects",
+	suggestions: [ "What do you write about?", "What are your favorite projects?" ]
+} );
+launcher.addEventListener( "click", agent.toggle );
+```
+
+`createSiteAgent()` builds the panel (hidden) and returns `{ open, close, toggle, panel }`. The options:
+
+| Option | Default | What it does |
+|---|---|---|
+| `launcher` | none | The button that opens the panel. It gets `aria-expanded` and an `is-open` class, and focus returns to it when the panel closes. |
+| `endpoint` | `"/api/ask"` | Where questions go. |
+| `turnstileSiteKey` | `""` | A Cloudflare Turnstile site key. With one, the panel loads Turnstile and sends a token with each question. |
+| `title`, `subtitle` | `"Ask about this site"`, none | The header text. |
+| `headerImage` | none | A round image (a logo, a sticker, a face) on the header's top edge. |
+| `greeting`, `suggestionsLabel`, `suggestions` | a short greeting, `"Try one of these, or ask your own:"`, none | The first message, and buttons that ask a question in one click. |
+| `note` | a reminder to check the links | Small print under the input. Say how long you keep questions here. |
+| `placeholder` | `"Ask a question"` | The input's placeholder. |
+| `art` | none | Your drawings as SVG markup: `ok`, `thinking`, `shrug`, `thinkingText`, and `thinkingDots`. With them, each answer gets a figure beside it, like a comic strip. Without them, the panel shows "Thinking…" and "…" instead. |
+| `errors` | English messages | Replacements for the error messages, keyed by HTTP status (`404`, `429`), `failed`, or `verify`. |
+| `storageKey`, `maxLength`, `container` | `"site-agent"`, `500`, `document.body` | Where the conversation is saved, the longest question, and where the panel goes. |
+
+Theme it with the custom properties at the top of `agent.css` (`--agent-ink`, `--agent-blue`, and the rest), and `--agent-font` for the font. [`examples/widget/index.html`](examples/widget/index.html) is a page with a plain button. Serve the repo (for example, `python3 -m http.server`) and open `/examples/widget/` to try it.
+
+To keep pages light, load the script and CSS on the first click instead of on every page. reverentgeek.com does that: its sticker button imports both from a small bundle the first time someone clicks it.
 
 ## Audit your GitHub repositories first
 
