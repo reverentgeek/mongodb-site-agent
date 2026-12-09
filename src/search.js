@@ -1,6 +1,12 @@
 // Finds the chunks that answer a question: vector search for candidates (Atlas embeds the
 // question with the index's model), then a reranker, which scores each candidate against
-// the question's full text. The rerank score is what the agent's cutoff uses: it separates
+// the question's full text.
+//
+// With `textIndex` (an Atlas Search index on the chunks' text), the candidates come from
+// hybrid search: $rankFusion merges the vector results with full-text results, so names
+// the embedding model doesn't know (a project, a conference, a product) still reach the
+// reranker. On our keyword test set it found the right page for 21 of 21 rare-word
+// questions, against 19 with vector search alone (scripts/eval-keywords.js). The rerank score is what the agent's cutoff uses: it separates
 // questions about the site from everything else far better than vector scores do (see
 // scripts/tune.js).
 //
@@ -12,6 +18,7 @@
 
 export const SEARCH_DEFAULTS = {
 	index: "chunks_auto",
+	textIndex: null, // "chunks_text" (atlas/text-index.json) turns on hybrid search
 	candidates: 20, // vector search results sent to the reranker
 	keep: 8, // reranked chunks given to the LLM
 	rerankModel: "rerank-3"
@@ -31,18 +38,41 @@ export function rerankUrl( endpoint ) {
 	return url.href;
 }
 
-/** The aggregation pipeline, reranked with $rerank. `rerankModel: null` skips reranking (scores are then vector scores). */
-export function searchPipeline( text, { index, candidates, keep, rerankModel } = SEARCH_DEFAULTS ) {
-	const stages = [
-		{ $vectorSearch: { index, path: "text", query: { text }, numCandidates: Math.max( 150, candidates * 5 ), limit: candidates } }
+/** The stages that find the candidates: vector search, or hybrid search with a text index. */
+export function candidateStages( text, { index, textIndex, candidates } ) {
+	const vector = { $vectorSearch: { index, path: "text", query: { text }, numCandidates: Math.max( 150, candidates * 5 ), limit: candidates } };
+	if ( !textIndex ) return [ vector ];
+	return [
+		{
+			$rankFusion: {
+				input: {
+					pipelines: {
+						vector: [ vector ],
+						// $search doesn't stop on its own: the $limit keeps $rankFusion from ranking every match
+						keywords: [ { $search: { index: textIndex, text: { query: text, path: [ "title", "text" ] } } }, { $limit: candidates } ]
+					}
+				}
+				// Equal weights: a keyword weight of 0.5 was no better than vector search alone, and 2 no better than 1
+			}
+		},
+		{ $limit: candidates }
 	];
+}
+
+/**
+ * The aggregation pipeline, reranked with $rerank. `rerankModel: null` skips reranking:
+ * scores are then vector scores, or with hybrid search, $rankFusion's (small numbers, not
+ * comparable to a rerank cutoff).
+ */
+export function searchPipeline( text, { index, textIndex = null, candidates, keep, rerankModel } = SEARCH_DEFAULTS ) {
+	const stages = candidateStages( text, { index, textIndex, candidates } );
 	if ( rerankModel ) {
 		stages.push(
 			{ $rerank: { query: { text }, path: "text", numDocsToRerank: candidates, model: rerankModel } },
 			{ $addFields: { score: { $meta: "score" } } }
 		);
 	} else {
-		stages.push( { $addFields: { score: { $meta: "vectorSearchScore" } } } );
+		stages.push( { $addFields: { score: { $meta: textIndex ? "score" : "vectorSearchScore" } } } );
 	}
 	stages.push(
 		{ $limit: keep },
@@ -80,8 +110,9 @@ export function createApiReranker( { apiKey, endpoint, model = SEARCH_DEFAULTS.r
 }
 
 /**
- * Searches the chunks. With `options.reranker` (from createApiReranker), vector search
- * finds the candidates and the reranker scores them; without one, the pipeline uses $rerank.
+ * Searches the chunks. With `options.reranker` (from createApiReranker), vector or hybrid
+ * search finds the candidates and the reranker scores them; without one, the pipeline uses
+ * $rerank. `options.textIndex` turns on hybrid search.
  */
 export async function search( chunks, text, options = {} ) {
 	const { reranker, ...rest } = options;

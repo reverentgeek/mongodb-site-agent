@@ -8,11 +8,11 @@ An open-source Q&A agent for a personal or company website. Visitors ask questio
 
 - **MongoDB Atlas automated embedding** turns the stored text and each question into vectors with a Voyage model that MongoDB hosts. There's no embedding code and no Voyage API key.
 - **Ingestion** reads the site through its [`llms.txt`](https://llmstxt.org/) and a GitHub account through the GitHub API. It splits everything into chunks and writes the ones that changed to a `chunks` collection.
-- **The ask function** is a web-standard `(Request) => Response` handler, ready for a Netlify Function. It passes the question as text to `$vectorSearch`, reranks the candidates with Atlas native reranking (`$rerank`) or, on a free cluster, the Atlas Rerank API, skips the LLM when nothing on the site matches well enough, and has Claude Haiku 5.5 answer from the matching chunks, streamed.
+- **The ask function** is a web-standard `(Request) => Response` handler, ready for a Netlify Function. It finds candidates with `$vectorSearch`, or with hybrid search (`$rankFusion` of `$vectorSearch` and full-text `$search`) so names the embedding model doesn't know still match, reranks the candidates with Atlas native reranking (`$rerank`) or, on a free cluster, the Atlas Rerank API, skips the LLM when nothing on the site matches well enough, and has Claude Haiku 5.5 answer from the matching chunks, streamed.
 
 ```text
 site llms.txt + GitHub API -> ingest.js -> MongoDB `chunks` (Atlas embeds `text`)
-question -> /api/ask -> guards -> $vectorSearch -> rerank -> score gate -> Claude -> answer + source links
+question -> /api/ask -> guards -> $vectorSearch (+ $search) -> rerank -> score gate -> Claude -> answer + source links
 ```
 
 ## Status
@@ -24,6 +24,7 @@ Work in progress. Done so far:
 - [x] A GitHub README audit (`scripts/audit-repos.js`)
 - [x] The ask function (`src/ask.js`, with `examples/netlify/ask.js`)
 - [x] A first tuning run of the cutoff with and without reranking (`scripts/tune.js`)
+- [x] Hybrid search (`$rankFusion` of vector and full-text search) and a keyword eval (`scripts/eval-keywords.js`)
 - [ ] The chat widget
 - [ ] Tuning with real logged questions
 
@@ -49,9 +50,9 @@ cp .env.example .env   # then fill it in
 | `IP_HASH_SALT` | Any random string, used to hash visitors' IP addresses |
 | `AGENT_ENABLED` | `true` to turn the assistant on (the Netlify example's kill switch) |
 
-### Create the vector index
+### Create the search indexes
 
-`pnpm run create-index` creates the `chunks` collection and a Vector Search index named `chunks_auto` from [`atlas/index.json`](atlas/index.json), then waits until it can be queried. It only creates what's missing. The index embeds the `text` field with `voyage-4` and allows filtering on `kind`:
+`pnpm run create-index` creates the `chunks` collection and two search indexes, then waits until both can be queried: a Vector Search index named `chunks_auto` from [`atlas/index.json`](atlas/index.json), and a full-text Atlas Search index named `chunks_text` from [`atlas/text-index.json`](atlas/text-index.json), for hybrid search. It only creates what's missing. The index embeds the `text` field with `voyage-4` and allows filtering on `kind`:
 
 ```json
 {
@@ -63,6 +64,22 @@ cp .env.example .env   # then fill it in
 ```
 
 Atlas embeds documents in the background as they're written. It re-embeds a document only when its `text` changes.
+
+The full-text index analyzes `text` and `title` with Lucene's English analyzer, so "sketchnote" also matches "sketchnotes":
+
+```json
+{
+	"mappings": {
+		"dynamic": false,
+		"fields": {
+			"text": { "type": "string", "analyzer": "lucene.english" },
+			"title": { "type": "string", "analyzer": "lucene.english" }
+		}
+	}
+}
+```
+
+A free cluster allows 3 search indexes; these are 2. `$rankFusion` needs MongoDB 8.0 or later, which every Atlas tier runs.
 
 ## Ingestion
 
@@ -118,7 +135,7 @@ For each `POST { question, sessionId, token }` it:
 
 1. Checks the kill switch, the input (up to 500 characters), the Cloudflare Turnstile token (when `TURNSTILE_SECRET` is set) and a daily limit per salted IP hash.
 2. Loads the conversation's last few turns, so follow-ups like "How do I run it?" work. The search uses the previous question too.
-3. Finds 20 candidates with `$vectorSearch`, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
+3. Finds 20 candidates with `$vectorSearch`, or with hybrid search when `searchOptions.textIndex` is set, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
 4. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call.
 5. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`).
 6. Logs the question, top score, timing and token usage to `questions`. Conversations, logs and rate-limit counters expire through TTL indexes (`pnpm run create-index` creates them).
@@ -134,6 +151,29 @@ To choose the cutoff, run the test questions in `test/questions.json` and compar
 
 ```sh
 pnpm run tune -- --rerank   # or --api, to rerank through the API with RERANK_API_KEY
+pnpm run tune -- --api --hybrid
+```
+
+### Hybrid search
+
+Vector search finds pages by meaning, but an embedding model can miss a name it has never seen: on this repo's test set, "Udemy" and "Sketchnote School" never reached the reranker, "GDevCon" came in 16th, and "Zola" matched Zendesk projects. Hybrid search adds a full-text search for the question's words and merges the two lists with `$rankFusion` (reciprocal rank fusion, equal weights), then reranks as before. Turn it on with the `chunks_text` index and:
+
+```js
+createAskHandler( { /* ... */ searchOptions: { textIndex: "chunks_text" } } );
+```
+
+`scripts/eval-keywords.js` measures it with the questions in `test/keyword-questions.json`, each with one right page. On this site, with 20 candidates and `rerank-3`:
+
+| | Vector search | Hybrid search |
+|---|---|---|
+| 32 project-name and topic questions | right page found for 32, first for 30 | the same |
+| 21 rare-word questions (a name on one page, outside its title) | found for 19, first for 17 | found for 21, first for 19 |
+
+It adds about 30 to 75 ms a question. A keyword weight of 0.5 was no better than vector search alone, and 2 no better than 1. The off-topic gap narrowed a little (an injection prompt that matches a page by keyword scored 0.497, under the 0.55 cutoff), so run `tune --hybrid` after turning it on.
+
+```sh
+pnpm run eval -- --api            # vector search
+pnpm run eval -- --api --hybrid   # hybrid search
 ```
 
 ## Audit your GitHub repositories first

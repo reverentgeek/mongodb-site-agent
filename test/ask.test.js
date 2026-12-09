@@ -95,6 +95,27 @@ describe( "search and prompt", () => {
 		assert.equal( stages[1].$rerank.numDocsToRerank, 20 );
 	} );
 
+	it( "finds candidates with hybrid search when there's a text index", () => {
+		const stages = searchPipeline( "q", { index: "i", textIndex: "t", candidates: 20, keep: 8, rerankModel: "rerank-3" } );
+		assert.deepEqual( stages.map( s => Object.keys( s )[0] ), [ "$rankFusion", "$limit", "$rerank", "$addFields", "$limit", "$project" ] );
+		const { vector, keywords } = stages[0].$rankFusion.input.pipelines;
+		assert.deepEqual( vector[0].$vectorSearch.query, { text: "q" } );
+		assert.equal( keywords[0].$search.index, "t" );
+		assert.deepEqual( keywords[1], { $limit: 20 } ); // $search doesn't stop on its own
+		assert.equal( stages[1].$limit, 20 );
+		// Without reranking, scores are $rankFusion's
+		const plain = searchPipeline( "q", { index: "i", textIndex: "t", candidates: 20, keep: 8, rerankModel: null } );
+		assert.deepEqual( plain.find( s => s.$addFields ).$addFields.score, { $meta: "score" } );
+	} );
+
+	it( "hybrid search with an API reranker sends the fused candidates to the reranker", async () => {
+		const pipelines = [];
+		const chunks = { aggregate: p => ( pipelines.push( p ), { toArray: async () => [ { _id: "a", text: "a" }, { _id: "b", text: "b" } ] } ) };
+		const hits = await search( chunks, "q", { textIndex: "t", reranker: async () => [ 0.3, 0.9 ], keep: 1 } );
+		assert.deepEqual( hits.map( h => h._id ), [ "b" ] );
+		assert.equal( Object.keys( pipelines[0][0] )[0], "$rankFusion" );
+	} );
+
 	it( "reranks through the API: one score per text, in the original order", async () => {
 		const calls = [];
 		const fetchImpl = async ( url, init ) => {
@@ -208,6 +229,13 @@ describe( "ask handler", () => {
 			{ role: "assistant", content: "It's a post about things." }
 		] );
 		assert.equal( data.pipelines[1][0].$vectorSearch.query.text, "What's post A?\nWho wrote it?" );
+	} );
+
+	it( "passes search options through, for hybrid search", async () => {
+		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ) ] } );
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "Hi." ), site, searchOptions: { textIndex: "chunks_text" } } );
+		await events( await ask( post( { question: "Hi" } ) ) );
+		assert.equal( data.pipelines[0][0].$rankFusion.input.pipelines.keywords[0].$search.index, "chunks_text" );
 	} );
 
 	it( "answers 503 when the search fails", async () => {

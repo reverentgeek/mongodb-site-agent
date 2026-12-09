@@ -7,7 +7,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { MongoClient } from "mongodb";
-import { createApiReranker, createAskHandler } from "mongodb-site-agent"; // pnpm add github:reverentgeek/mongodb-site-agent#v0.1.0
+import { createApiReranker, createAskHandler } from "mongodb-site-agent"; // pnpm add github:reverentgeek/mongodb-site-agent#v0.2.0
 
 // Created outside the handler so warm invocations reuse the connection. Assumes low,
 // bursty traffic: each function instance serves one request at a time.
@@ -27,7 +27,9 @@ const handler = createAskHandler( {
 	turnstileSecret: process.env.TURNSTILE_SECRET ?? "",
 	ipSalt: process.env.IP_HASH_SALT ?? "",
 	enabled: process.env.AGENT_ENABLED === "true",
-	reranker: process.env.RERANK_API_KEY ? createApiReranker( { apiKey: process.env.RERANK_API_KEY, endpoint: process.env.RERANK_API_ENDPOINT } ) : undefined
+	reranker: process.env.RERANK_API_KEY ? createApiReranker( { apiKey: process.env.RERANK_API_KEY, endpoint: process.env.RERANK_API_ENDPOINT } ) : undefined,
+	// Hybrid search: full-text matches from the chunks_text index join the vector candidates
+	searchOptions: { textIndex: "chunks_text" }
 } );
 
 export default ( request, context ) => handler( request, { ip: context.ip } );

@@ -1,0 +1,219 @@
+{
+	"about": "Questions with one right page each, for scripts/eval-keywords.js. names: project names and post topics, mostly in chunk titles. rare: a word found on exactly one page, outside its title and section heading, where vector search alone is weakest. expect is a regular expression for the right URL.",
+	"names": [
+		{
+			"q": "What is metermaid?",
+			"expect": "reverentgeek/metermaid"
+		},
+		{
+			"q": "metermaid",
+			"expect": "reverentgeek/metermaid"
+		},
+		{
+			"q": "Tell me about pizza-for",
+			"expect": "reverentgeek/pizza-for"
+		},
+		{
+			"q": "tacos-for",
+			"expect": "reverentgeek/tacos-for"
+		},
+		{
+			"q": "What is upsync?",
+			"expect": "reverentgeek/upsync"
+		},
+		{
+			"q": "giffer",
+			"expect": "reverentgeek/giffer"
+		},
+		{
+			"q": "What does gahlee do?",
+			"expect": "reverentgeek/gahlee"
+		},
+		{
+			"q": "Is there a replygif project?",
+			"expect": "reverentgeek/replygif"
+		},
+		{
+			"q": "unscramble",
+			"expect": "reverentgeek/unscramble"
+		},
+		{
+			"q": "Does David have a DuckDB tutorial?",
+			"expect": "duckdb"
+		},
+		{
+			"q": "Hopcounter",
+			"expect": "hopcounter"
+		},
+		{
+			"q": "Bunny edge scripting",
+			"expect": "hopcounter"
+		},
+		{
+			"q": "How do I make PDFs with Puppeteer?",
+			"expect": "puppeteer"
+		},
+		{
+			"q": "Snagit",
+			"expect": "snagit"
+		},
+		{
+			"q": "Mastodon alias",
+			"expect": "mastodon"
+		},
+		{
+			"q": "Deno 2 CLI app",
+			"expect": "deno"
+		},
+		{
+			"q": "SurrealDB with Fastify",
+			"expect": "surrealdb"
+		},
+		{
+			"q": "static site generator in Rust",
+			"expect": "static-site-generator-in-rust"
+		},
+		{
+			"q": "WordCamp Asia 2025",
+			"expect": "wordcamp-asia-2025"
+		},
+		{
+			"q": "RabbitMQ samples",
+			"expect": "RabbitMQSamples|rabbitmq"
+		},
+		{
+			"q": "RavenDB demos",
+			"expect": "RavenDB"
+		},
+		{
+			"q": "LeanKit to Asana migration",
+			"expect": "leankit-to-asana"
+		},
+		{
+			"q": "zendesk asana integration",
+			"expect": "zendesk-asana"
+		},
+		{
+			"q": "nodevember speaker cards",
+			"expect": "nodevember-speaker-cards"
+		},
+		{
+			"q": "react-tac-toe",
+			"expect": "react-tac-toe"
+		},
+		{
+			"q": "eleventy-plugin-edgejs",
+			"expect": "eleventy-plugin-edgejs|edgejs-template-plugin"
+		},
+		{
+			"q": "Which project uses $rankFusion?",
+			"expect": "reverentgeek/inkleaf"
+		},
+		{
+			"q": "Tauri",
+			"expect": "reverentgeek/inkleaf"
+		},
+		{
+			"q": "ghost-image-downloader",
+			"expect": "ghost-image-downloader"
+		},
+		{
+			"q": "hapi",
+			"expect": "secure-node-app-hapi"
+		},
+		{
+			"q": "DevTernity",
+			"expect": "/speaking/"
+		},
+		{
+			"q": "Wolf Pen Gap",
+			"expect": "wolf-pen-gap"
+		}
+	],
+	"rare": [
+		{
+			"q": "Has David spoken at Craft Conference in Hungary?",
+			"expect": "/resume/"
+		},
+		{
+			"q": "Kurzweil",
+			"expect": "sweet-sweetwater-visit"
+		},
+		{
+			"q": "Does David have a Udemy course?",
+			"expect": "how-to-be-a-superhuman-communicator"
+		},
+		{
+			"q": "Sketchnote School",
+			"expect": "/speaking/"
+		},
+		{
+			"q": "Did David sketchnote Alyssa Miller's talk?",
+			"expect": "/sketch-notes/"
+		},
+		{
+			"q": "Telligent",
+			"expect": "community-spotlight-jim-holmes"
+		},
+		{
+			"q": "CodepaLOUsa RavenDB talk",
+			"expect": "intro-to-ravendb-presentation"
+		},
+		{
+			"q": "How do I use ParseOptions in Deno?",
+			"expect": "build-a-command-line-application-with-deno-2"
+		},
+		{
+			"q": "object prototypes",
+			"expect": "do-you-hate-javascript"
+		},
+		{
+			"q": "Bernardo Martinez",
+			"expect": "/speaking/"
+		},
+		{
+			"q": "Vimeo",
+			"expect": "community-spotlight-alan-stevens"
+		},
+		{
+			"q": "Why did David join Okta?",
+			"expect": "hey-okta-wheres-the-bacon"
+		},
+		{
+			"q": "Caribbean Developers Conference",
+			"expect": "/speaking/"
+		},
+		{
+			"q": "Has David spoken in Vilnius?",
+			"expect": "/speaking/"
+		},
+		{
+			"q": "CamundaCon",
+			"expect": "/speaking/"
+		},
+		{
+			"q": "GDevCon",
+			"expect": "/speaking/"
+		},
+		{
+			"q": "Which project uses Zola?",
+			"expect": "/sitesquatch"
+		},
+		{
+			"q": "Vanilla Forums",
+			"expect": "vanilla-forums-leankit-integration"
+		},
+		{
+			"q": "Line 6 Helix",
+			"expect": "metermaid|leveling-guitar-patches-with-tauri"
+		},
+		{
+			"q": "Twitter Space",
+			"expect": "devrel-portfolio"
+		},
+		{
+			"q": "Community Day keynote sketchnotes",
+			"expect": "/sketch-notes/"
+		}
+	]
+}

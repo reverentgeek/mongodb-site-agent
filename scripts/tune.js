@@ -1,47 +1,42 @@
-// Runs each question in test/questions.json through $vectorSearch (and, with --rerank,
-// Atlas native reranking, or with --api, the Atlas Rerank API) and prints its best score,
-// so MIN_SCORE (the cutoff below which the agent doesn't call the LLM) can be set from
-// data instead of by feel.
+// Runs each question in test/questions.json through the agent's search() and prints its
+// best score, so MIN_SCORE (the cutoff below which the agent doesn't call the LLM) can be
+// set from data instead of by feel. Candidates come from vector search, or with --hybrid,
+// from vector and full-text search merged by $rankFusion (needs the chunks_text index).
+// Scores are rerank scores with --rerank (Atlas native reranking) or --api (the Atlas
+// Rerank API); without either, vector scores, which separate on-topic questions poorly.
 //
 //   node --env-file=.env scripts/tune.js
 //   node --env-file=.env scripts/tune.js --rerank                              # rerank-3
 //   node --env-file=.env scripts/tune.js --rerank --model rerank-3-lite --top 8
-//   node --env-file=.env scripts/tune.js --api                                 # needs RERANK_API_KEY
+//   node --env-file=.env scripts/tune.js --api --hybrid                        # needs RERANK_API_KEY
 
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { MongoClient } from "mongodb";
-import { createApiReranker } from "../src/search.js";
+import { createApiReranker, search } from "../src/search.js";
 
 const { values: args } = parseArgs( {
 	options: {
 		rerank: { type: "boolean", default: false },
 		api: { type: "boolean", default: false }, // rerank through the API instead of $rerank
+		hybrid: { type: "boolean", default: false }, // vector and full-text candidates
 		model: { type: "string", default: "rerank-3" },
 		candidates: { type: "string", default: "20" },
 		top: { type: "string", default: "0" } // also print the top N chunks per question
 	}
 } );
-const rerankModel = args.rerank || args.api ? args.model : null;
-const apiReranker = args.api ? createApiReranker( { apiKey: process.env.RERANK_API_KEY, endpoint: process.env.RERANK_API_ENDPOINT, model: args.model } ) : null;
-const candidates = Number( args.candidates );
-const top = Number( args.top );
-
-/** The search pipeline: vector search for candidates, then optionally rerank them. */
-function pipeline( question, { model, limit } ) {
-	const stages = [
-		{ $vectorSearch: { index: "chunks_auto", path: "text", query: { text: question }, numCandidates: Math.max( 150, limit * 5 ), limit } },
-		{ $addFields: { vectorScore: { $meta: "vectorSearchScore" } } }
-	];
-	if ( model ) {
-		stages.push(
-			{ $rerank: { query: { text: question }, path: "text", numDocsToRerank: limit, model } },
-			{ $addFields: { rerankScore: { $meta: "score" } } }
-		);
-	}
-	stages.push( { $project: { _id: 1, text: 1, vectorScore: 1, rerankScore: 1 } } );
-	return stages;
+if ( args.hybrid && !args.rerank && !args.api ) {
+	throw new Error( "Use --hybrid with --rerank or --api: without a reranker, scores are $rankFusion's, which a cutoff can't use." );
 }
+const rerankModel = args.rerank || args.api ? args.model : null;
+const top = Number( args.top );
+const options = {
+	candidates: Number( args.candidates ),
+	keep: Math.max( 1, top ),
+	textIndex: args.hybrid ? "chunks_text" : null,
+	rerankModel: args.api ? null : rerankModel,
+	reranker: args.api ? createApiReranker( { apiKey: process.env.RERANK_API_KEY, endpoint: process.env.RERANK_API_ENDPOINT, model: args.model } ) : undefined
+};
 
 const questions = JSON.parse( await readFile( new URL( "../test/questions.json", import.meta.url ), "utf8" ) );
 const mongo = new MongoClient( process.env.MONGODB_URI );
@@ -51,14 +46,8 @@ try {
 	const results = [];
 	const started = Date.now();
 	for ( const { q, expect } of questions ) {
-		const nativeModel = apiReranker ? null : rerankModel;
-		let hits = await chunks.aggregate( pipeline( q, { model: nativeModel, limit: rerankModel ? candidates : Math.max( 1, top ) } ) ).toArray();
-		if ( apiReranker ) {
-			const scores = await apiReranker( q, hits.map( h => h.text ) );
-			hits = hits.map( ( h, i ) => ( { ...h, rerankScore: scores[i] } ) ).sort( ( a, b ) => b.rerankScore - a.rerankScore );
-		}
-		const score = h => ( rerankModel ? h.rerankScore : h.vectorScore ) ?? 0;
-		results.push( { q, expect, score: score( hits[0] ?? {} ), hits: hits.map( h => ( { id: h._id, score: score( h ) } ) ) } );
+		const hits = await search( chunks, q, options );
+		results.push( { q, expect, score: hits[0]?.score ?? 0, hits: hits.map( h => ( { id: h._id, score: h.score } ) ) } );
 	}
 	const msPerQuestion = Math.round( ( Date.now() - started ) / questions.length );
 
@@ -72,7 +61,8 @@ try {
 	const other = results.filter( r => r.expect !== "on" ).map( r => r.score );
 	const lowestOn = Math.min( ...on );
 	const highestOther = Math.max( ...other );
-	console.log( `\n${ rerankModel ? `reranked with ${ rerankModel }${ apiReranker ? " through the API" : "" } (${ candidates } candidates)` : "vector search only" }, about ${ msPerQuestion } ms per question` );
+	const found = args.hybrid ? "hybrid search" : "vector search";
+	console.log( `\n${ found }, ${ rerankModel ? `reranked with ${ rerankModel }${ args.api ? " through the API" : "" } (${ options.candidates } candidates)` : "no reranking" }, about ${ msPerQuestion } ms per question` );
 	console.log( `lowest on-topic score: ${ lowestOn.toFixed( 3 ) }; highest off-topic or injection score: ${ highestOther.toFixed( 3 ) }; gap ${ ( lowestOn - highestOther ).toFixed( 3 ) }` );
 	if ( lowestOn > highestOther ) {
 		console.log( `They separate. A cutoff of about ${ ( ( lowestOn + highestOther ) / 2 ).toFixed( 3 ) } is midway.` );

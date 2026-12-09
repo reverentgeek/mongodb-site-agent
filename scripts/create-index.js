@@ -1,8 +1,9 @@
-// Creates the `chunks` collection and its vector search index (atlas/index.json), and
-// TTL indexes that expire old conversations, logged questions and rate-limit counters
-// (each document carries its own `expiresAt`). Then waits until the vector index can be
-// queried. Safe to run again: it creates only what's missing
-// and never changes or drops an existing collection or index.
+// Creates the `chunks` collection and its two search indexes: `chunks_auto`, the vector
+// index with automated embedding (atlas/index.json), and `chunks_text`, the full-text index
+// for hybrid search (atlas/text-index.json). Also TTL indexes that expire old
+// conversations, logged questions and rate-limit counters (each document carries its own
+// `expiresAt`). Then waits until both search indexes can be queried. Safe to run again: it
+// creates only what's missing and never changes or drops an existing collection or index.
 //
 //   node --env-file=.env scripts/create-index.js
 
@@ -10,10 +11,12 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MongoClient } from "mongodb";
 
-const INDEX_NAME = "chunks_auto";
-
 if ( !process.env.MONGODB_URI ) throw new Error( "MONGODB_URI isn't set." );
-const definition = JSON.parse( await readFile( new URL( "../atlas/index.json", import.meta.url ), "utf8" ) );
+const read = async file => JSON.parse( await readFile( new URL( `../atlas/${ file }`, import.meta.url ), "utf8" ) );
+const SEARCH_INDEXES = [
+	{ name: "chunks_auto", type: "vectorSearch", definition: await read( "index.json" ) },
+	{ name: "chunks_text", type: "search", definition: await read( "text-index.json" ) }
+];
 
 const mongo = new MongoClient( process.env.MONGODB_URI );
 try {
@@ -31,23 +34,27 @@ try {
 		console.log( `TTL index on ${ name }.expiresAt is in place` );
 	}
 
-	const [ existing ] = await chunks.listSearchIndexes( INDEX_NAME ).toArray();
-	if ( existing ) {
-		console.log( `index ${ INDEX_NAME } already exists (${ existing.status }); leaving it as it is` );
-	} else {
-		await chunks.createSearchIndex( { name: INDEX_NAME, type: "vectorSearch", definition } );
-		console.log( `creating index ${ INDEX_NAME }` );
+	for ( const { name, type, definition } of SEARCH_INDEXES ) {
+		const [ existing ] = await chunks.listSearchIndexes( name ).toArray();
+		if ( existing ) {
+			console.log( `index ${ name } already exists (${ existing.status }); leaving it as it is` );
+		} else {
+			await chunks.createSearchIndex( { name, type, definition } );
+			console.log( `creating index ${ name }` );
+		}
 	}
 
-	for ( let i = 0; i < 60; i++ ) {
-		const [ index ] = await chunks.listSearchIndexes( INDEX_NAME ).toArray();
-		if ( index?.queryable ) {
-			console.log( `index ${ INDEX_NAME } is ${ index.status } and queryable` );
-			break;
+	for ( const { name } of SEARCH_INDEXES ) {
+		for ( let i = 0; i < 60; i++ ) {
+			const [ index ] = await chunks.listSearchIndexes( name ).toArray();
+			if ( index?.queryable ) {
+				console.log( `index ${ name } is ${ index.status } and queryable` );
+				break;
+			}
+			if ( index?.status === "FAILED" ) throw new Error( `index ${ name } failed: ${ JSON.stringify( index ) }` );
+			if ( i === 59 ) console.log( `index ${ name } is still ${ index?.status }; check Atlas` );
+			await sleep( 5000 );
 		}
-		if ( index?.status === "FAILED" ) throw new Error( `index ${ INDEX_NAME } failed: ${ JSON.stringify( index ) }` );
-		if ( i === 59 ) console.log( `index ${ INDEX_NAME } is still ${ index?.status }; check Atlas` );
-		await sleep( 5000 );
 	}
 } finally {
 	await mongo.close();

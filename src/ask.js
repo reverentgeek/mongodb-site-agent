@@ -37,9 +37,12 @@ const line = event => `${ JSON.stringify( event ) }\n`;
  * - `enabled`: false turns the assistant off (the kill switch)
  * - `reranker`: from createApiReranker(), to rerank through the Atlas Rerank API instead of
  *   the $rerank stage (which needs MongoDB 9.0 or later, so not a free cluster)
+ * - `searchOptions`: overrides for SEARCH_DEFAULTS, like `{ textIndex: "chunks_text" }`
+ *   for hybrid search
  */
-export function createAskHandler( { db, anthropic, site, turnstileSecret = "", ipSalt = "", enabled = true, reranker, options = {}, log = console } ) {
+export function createAskHandler( { db, anthropic, site, turnstileSecret = "", ipSalt = "", enabled = true, reranker, searchOptions = {}, options = {}, log = console } ) {
 	const settings = { ...ASK_DEFAULTS, ...options };
+	const searchSettings = { ...searchOptions, reranker };
 	const chunks = db.collection( "chunks" );
 	const conversations = db.collection( "conversations" );
 	const questions = db.collection( "questions" );
@@ -75,7 +78,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		const lastQuestion = recent.findLast( t => t.role === "user" )?.content;
 		let hits;
 		try {
-			hits = await search( chunks, lastQuestion ? `${ lastQuestion }\n${ question }` : question, { reranker } );
+			hits = await search( chunks, lastQuestion ? `${ lastQuestion }\n${ question }` : question, searchSettings );
 		} catch ( err ) {
 			log.error( `search failed: ${ err?.message ?? err }` ); // a string: some log viewers drop Error objects
 			return json( 503, { error: "The assistant can't search the site right now. Try again in a moment." } );
