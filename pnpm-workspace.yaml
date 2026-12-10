@@ -1,0 +1,3 @@
+overrides:
+  # GHSA-qmhq-mh7j-xr7c: MongoDB driver SRV validation, fixed in 7.8.0 (the LangGraph.js MongoDB checkpointer still asks for driver 6)
+  'mongodb@<7.8.0': '^7.10.0'
