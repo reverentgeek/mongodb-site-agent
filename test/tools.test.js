@@ -223,28 +223,56 @@ describe( "sending a message", () => {
 		assert.match( data.inserts.messages[0].deliveryError, /500/ );
 	} );
 
-	it( "cancels on no, and on anything else cancels and still answers", async () => {
+	it( "cancels on no", async () => {
 		const { db, data } = fakeDb();
-		const anthropic = scriptedAnthropic( [ { tool: draft }, { tool: draft }, { text: "Inkleaf is a project." } ] );
-		const ask = agent( { anthropic, db, tools: { message: {} } } );
+		const ask = agent( { anthropic: scriptedAnthropic( [ { tool: draft } ] ), db, tools: { message: {} } } );
 		await say( ask, "Message Pat" );
 		assert.equal( ( await say( ask, "no" ) ).text, "Okay, I didn't send it." );
-		await say( ask, "Message Pat" );
-		const other = await say( ask, "What's inkleaf?" );
-		assert.equal( other.text, "I didn't send that message. Ask again whenever you're ready.\n\nInkleaf is a project." );
 		assert.equal( data.inserts.messages, undefined );
 	} );
 
-	it( "after a cancelled draft, an off-topic question gets the canned reply in its own paragraph", async () => {
+	it( "keeps a draft waiting while it answers something else, and adds an email address in code", async () => {
+		const { db } = fakeDb();
+		const delivered = [];
+		const anthropic = scriptedAnthropic( [ { tool: { name: "send_message", input: { message: "I'd like a drawing of my dog." } } }, { text: "You never gave me one." } ] );
+		const ask = agent( { anthropic, db, tools: { message: { deliver: async m => delivered.push( m ) } } } );
+		assert.match( ( await say( ask, "Ask Pat about a drawing of my dog" ) ).text, /\(No email, so no reply\.\)/ );
+
+		const other = await say( ask, "Did you forget my email?" );
+		assert.equal( other.text, "You never gave me one.\n\nYour message to Pat is still waiting. Reply **yes** to send it or **no** to cancel, or send your email address to add it." );
+		assert.match( anthropic.calls[1].messages.at( -1 ).content, /A message to Pat is waiting for the visitor's yes or no, not sent yet: "I'd like a drawing of my dog\." \(no reply address\)/ );
+		assert.equal( anthropic.calls[1].tool_choice, undefined ); // not routed while a draft waits
+
+		const withEmail = await say( ask, "It's sam@example.com" );
+		assert.match( withEmail.text, /^Here's your message to Pat:\n\n> I'd like a drawing of my dog\.\n\nReply to: sam@example\.com\n\nSend it\?/ );
+		assert.equal( anthropic.calls.length, 2 ); // the email was added by code
+
+		assert.equal( ( await say( ask, "yes" ) ).text, "Sent! Pat will see it soon." );
+		assert.deepEqual( delivered.map( d => [ d.message, d.replyTo ] ), [ [ "I'd like a drawing of my dog.", "sam@example.com" ] ] );
+	} );
+
+	it( "lets the model revise a waiting draft", async () => {
+		const { db } = fakeDb();
+		const anthropic = scriptedAnthropic( [ { tool: draft }, { tool: { name: "send_message", input: { message: "Loved your demo!", reply_to: "fan@example.com" } } } ] );
+		const ask = agent( { anthropic, db, tools: { message: {} } } );
+		await say( ask, "Message Pat" );
+		const revised = await say( ask, "Actually, say I loved the demo" );
+		assert.match( revised.text, /^Here's your message to Pat:\n\n> Loved your demo!/ );
+		assert.doesNotMatch( revised.text, /still waiting/ );
+		assert.equal( ( await say( ask, "no" ) ).text, "Okay, I didn't send it." );
+	} );
+
+	it( "gates an off-topic question while a draft waits, and keeps the draft", async () => {
 		const { db } = fakeDb( { score: 0.2 } );
 		const anthropic = scriptedAnthropic( [ { tool: draft } ] );
 		const reranker = async ( q, texts ) => texts.map( () => ( /message/i.test( q.split( "\n" ).at( -1 ) ) ? 0.8 : 0.2 ) ); // search adds the last question first
 		const ask = agent( { anthropic, db, tools: { message: {} }, reranker } );
 		await say( ask, "Send Pat a message" );
 		const out = await say( ask, "What's the capital of Peru?" );
-		assert.match( out.text, /^I didn't send that message\. Ask again whenever you're ready\.\n\nI can only answer/ );
+		assert.match( out.text, /^I can only answer[\s\S]*\n\nYour message to Pat is still waiting\./ );
 		assert.equal( out.done.gated, true );
 		assert.equal( anthropic.calls.length, 1 );
+		assert.equal( ( await say( ask, "yes" ) ).text, "Sent! Pat will see it soon." );
 	} );
 
 	it( "keeps the tools defined on the last step, with tool use off", async () => {

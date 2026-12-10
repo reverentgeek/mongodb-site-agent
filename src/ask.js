@@ -17,7 +17,7 @@ import { createAgentGraph, waitingForReply } from "./agent.js";
 import { hashIp, overDailyLimit, readBody, verifyTurnstile } from "./guards.js";
 import { offTopicReply, sourcesOf, systemPrompt } from "./prompt.js";
 import { search } from "./search.js";
-import { confirmation, messageTools, questTools } from "./tools.js";
+import { confirmation, emailIn, messageTools, questTools } from "./tools.js";
 
 export const ASK_DEFAULTS = {
 	model: "claude-haiku-5-5",
@@ -107,14 +107,15 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		}
 		const state = saved.values ?? {};
 		const paused = waitingForReply( saved );
-		// A "yes" or "no" to a waiting draft needs no search: it only resumes the graph
-		const answerToo = !paused || confirmation( question ) === null;
+		// A "yes", a "no" or an email address for a waiting draft needs no search: it only
+		// resumes the graph. Anything else is answered, so it's searched for.
+		const needsSearch = !paused || ( confirmation( question ) === null && !emailIn( question ) );
 
 		let relevant = [];
 		let topScore = 0;
 		let reason = null; // why the model is called: "content", "message", "quest" or "tools"
 		let forceTool = null;
-		if ( answerToo ) {
+		if ( needsSearch ) {
 			// A follow-up ("how do I run it?") means little alone, so search with the last question too
 			const lastQuestion = state.turns?.findLast( t => t.role === "user" )?.content;
 			const query = lastQuestion ? `${ lastQuestion }\n${ question }` : question;
@@ -128,7 +129,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			}
 			relevant = hits.filter( h => h.score >= settings.minScore );
 			topScore = hits[0]?.score ?? 0;
-			if ( state.awaitingMessage && tools.message ) reason = "message"; // the reply to "What would you like to say?"
+			if ( state.awaitingMessage && tools.message && !paused ) reason = "message"; // the reply to "What would you like to say?"
 			else if ( relevant.length ) reason = "content";
 			else if ( state.quest?.status === "active" && tools.quest ) reason = "quest"; // "B" matches no page
 			else {
@@ -140,7 +141,8 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			// A clear request to send a message has to go through send_message, which asks for
 			// the words or drafts them; left alone, the model sometimes just asks in its own words
 			const messageIndex = toolsets.findIndex( t => t.name === "message" );
-			if ( reason && messageIndex >= 0 && !state.awaitingMessage && ( toolScores[messageIndex] ?? 0 ) >= settings.routeScore ) forceTool = "send_message";
+			// (Not while a draft waits: the model revises that one itself, if it's asked to)
+			if ( reason && messageIndex >= 0 && !state.awaitingMessage && !paused && ( toolScores[messageIndex] ?? 0 ) >= settings.routeScore ) forceTool = "send_message";
 		}
 
 		const turn = { tools: [], usage: null, stopReason: null };
@@ -159,9 +161,11 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			} );
 		};
 
-		if ( !paused && !reason ) {
-			await record( { gated: true } );
-			const reply = offTopicReply( site, toolsets );
+		if ( needsSearch && !reason ) {
+			await record( { gated: true, ...( paused ? { draftWaiting: true } : {} ) } );
+			// A waiting draft stays paused, and the reply says so
+			const reminder = paused ? toolsets.find( t => t.name === "message" )?.reminder( state.draft ) : null;
+			const reply = offTopicReply( site, toolsets ) + ( reminder ? `\n\n${ reminder }` : "" );
 			return new Response( [ line( { type: "sources", sources: [] } ), line( { type: "text", text: reply } ), line( { type: "done", gated: true } ) ].join( "" ), {
 				headers: { "Content-Type": "application/x-ndjson; charset=utf-8" }
 			} );
@@ -175,7 +179,6 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			sessionId,
 			origin: new URL( request.url ).origin,
 			hits: relevant,
-			continued: paused, // the confirm node already said something this turn
 			forceTool,
 			turn,
 			expiresAt: new Date( Date.now() + settings.logDays * DAY_MS )
@@ -190,17 +193,11 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 					if ( event.type === "text" ) answer += event.text;
 					controller.enqueue( encoder.encode( line( event ) ) );
 				};
-				let gated = false;
+				const gated = false;
 				try {
-					if ( paused ) {
-						for await ( const event of await run( new Command( { resume: question } ) ) ) send( event );
-					}
-					if ( answerToo && reason ) {
-						for await ( const event of await run( { question } ) ) send( event );
-					} else if ( answerToo ) {
-						gated = true;
-						send( { type: "text", text: `\n\n${ offTopicReply( site, toolsets ) }` } ); // after "I didn't send that message"
-					}
+					// A paused conversation resumes with the reply (the graph decides what it means);
+					// otherwise the question starts a new run
+					for await ( const event of await run( paused ? new Command( { resume: question } ) : { question } ) ) send( event );
 					// Only the pages the answer links to: a quest question or a message draft lists none
 					send( { type: "sources", sources: sourcesOf( relevant ).filter( s => answer.includes( s.url ) ) } );
 					send( { type: "done", gated } );

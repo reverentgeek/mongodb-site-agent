@@ -1,13 +1,16 @@
 // The agent as a LangGraph.js graph, with two nodes:
 //
-//   START -> agent -> (a message draft is waiting?) -> confirm -> END
-//                  \-> END
+//   START -> agent -> (a message draft is waiting?) -> confirm -> END (yes, no)
+//                  \-> END                                    \-> confirm (an email address)
+//                                                             \-> agent (anything else)
 //
 // - agent: Claude answers from the retrieved chunks, and can call the tools (the avatar
 //   quest, drafting a message). The tool loop is a plain loop inside the node, so the
 //   retrieved chunks and the tool calls never land in the saved state.
 // - confirm: pauses the graph with interrupt() until the visitor's next request, which
-//   resumes it with their reply. Only "yes" sends the message.
+//   resumes it with their reply. "yes" sends the message and "no" drops it; an email
+//   address is added to the draft; anything else goes to the agent to answer, and the
+//   draft keeps waiting.
 //
 // Memory is the checkpointer: each session is a thread, and its state (the recent turns,
 // the quest's progress, a waiting draft) is saved in MongoDB between requests.
@@ -16,9 +19,9 @@
 // LangGraph's `context`, which isn't saved. Text for the visitor goes out through
 // `config.writer` (streamMode "custom").
 
-import { Annotation, END, interrupt, START, StateGraph } from "@langchain/langgraph";
+import { Annotation, Command, END, interrupt, START, StateGraph } from "@langchain/langgraph";
 import { userMessage } from "./prompt.js";
-import { confirmation } from "./tools.js";
+import { confirmation, emailIn } from "./tools.js";
 
 const REFUSAL = "Sorry, I can't help with that one.";
 
@@ -41,7 +44,6 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		const ctx = config.context;
 		const turn = ctx.turn;
 		let answer = "";
-		if ( ctx.continued ) config.writer( { type: "text", text: "\n\n" } ); // after "I didn't send that message"
 		const emit = ( text ) => {
 			const piece = answer && !answer.endsWith( "\n\n" ) ? `\n\n${ text }` : text;
 			answer += piece;
@@ -58,7 +60,10 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 			return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft: result.draft ?? null, awaitingMessage: result.awaitingMessage === true };
 		}
 
-		const notes = quest?.status === "active" ? `\n\n<agent-state>The visitor is playing the avatar quest, on question ${ quest.index + 1 }. If this message answers it, call check_quest_answer.</agent-state>` : "";
+		const notes = [
+			quest?.status === "active" && `<agent-state>The visitor is playing the avatar quest, on question ${ quest.index + 1 }. If this message answers it, call check_quest_answer.</agent-state>`,
+			state.draft && messageTools && messageTools.note( state.draft )
+		].filter( Boolean ).map( n => `\n\n${ n }` ).join( "" );
 		const messages = [ ...state.turns.slice( -settings.historyTurns ), { role: "user", content: userMessage( state.question, ctx.hits ) + notes } ];
 
 		// The handler routes a clear request to its tool; on the last step, Claude has to answer
@@ -115,7 +120,9 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		}
 
 		if ( !answer.trim() ) emit( "Sorry, I couldn't finish that answer. Please try again." ); // a turn of only thinking
-		return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft, awaitingMessage };
+		// A draft that was waiting keeps waiting, unless the model replaced it; say so, last, so "yes" means it
+		if ( !draft && state.draft && messageTools ) emit( messageTools.reminder( state.draft ) );
+		return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft: draft ?? state.draft, awaitingMessage };
 	}
 
 	async function confirm( state, config ) {
@@ -125,22 +132,36 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		const ctx = config.context;
 		ctx.turn.tools.push( "confirm" );
 		const choice = confirmation( reply );
-		let text;
-		if ( choice === "yes" ) {
-			config.writer( { type: "status", status: "working" } );
-			text = await messageTools.send( state.draft, ctx );
-		} else if ( choice === "no" ) text = "Okay, I didn't send it.";
-		else text = "I didn't send that message. Ask again whenever you're ready.";
-		config.writer( { type: "text", text } );
-		return { draft: null, turns: [ { role: "user", content: String( reply ) }, { role: "assistant", content: text } ] };
+		const said = text => [ { role: "user", content: String( reply ) }, { role: "assistant", content: text } ];
+		if ( choice === "yes" || choice === "no" ) {
+			let text = "Okay, I didn't send it.";
+			if ( choice === "yes" ) {
+				config.writer( { type: "status", status: "working" } );
+				text = await messageTools.send( state.draft, ctx );
+			}
+			config.writer( { type: "text", text } );
+			return new Command( { update: { draft: null, turns: said( text ) }, goto: END } );
+		}
+		const email = emailIn( reply );
+		if ( email ) {
+			// "My email is ...": code adds it to the draft, shows it again, and waits again
+			const draft = { ...state.draft, replyTo: email };
+			let shown = "";
+			messageTools.showDraft( draft, ( text ) => {
+				shown = text;
+				config.writer( { type: "text", text } );
+			} );
+			return new Command( { update: { draft, turns: said( shown ) }, goto: "confirm" } );
+		}
+		// Anything else is answered, and the draft keeps waiting (the model can revise it)
+		return new Command( { update: { question: String( reply ) }, goto: "agent" } );
 	}
 
 	return new StateGraph( State )
 		.addNode( "agent", agent )
-		.addNode( "confirm", confirm )
+		.addNode( "confirm", confirm, { ends: [ "agent", "confirm", END ] } )
 		.addEdge( START, "agent" )
 		.addConditionalEdges( "agent", s => ( s.draft && messageTools ? "confirm" : END ), [ "confirm", END ] )
-		.addEdge( "confirm", END )
 		.compile( { checkpointer } );
 }
 

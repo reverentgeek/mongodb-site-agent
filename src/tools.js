@@ -44,6 +44,11 @@ export function gradeAnswer( reply, { choices, answer } ) {
 	return chosen === answer ? "right" : "wrong";
 }
 
+/** The first email address in some text, or "". */
+export function emailIn( text ) {
+	return String( text ).match( EMAIL_IN_TEXT )?.[0] ?? "";
+}
+
 /** "yes", "no" or null for a reply to "Send it?" */
 export function confirmation( reply ) {
 	const text = normalize( reply );
@@ -164,9 +169,13 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
 			emit( `That's over ${ maxLength } characters. Could you shorten it?` );
 			return { content: "The message was too long; the visitor was asked to shorten it.", final: true, awaitingMessage: true };
 		}
+		showDraft( { message, replyTo }, emit );
+		return { content: "The draft is on screen with the question \"Send it?\".", final: true, draft: { message, replyTo } };
+	}
+
+	function showDraft( { message, replyTo }, emit ) {
 		const quoted = message.split( "\n" ).map( l => `> ${ l }` ).join( "\n" );
 		emit( `Here's your message to ${ owner }:\n\n${ quoted }\n\n${ replyTo ? `Reply to: ${ replyTo }` : "(No email, so no reply.)" }\n\nSend it? Reply **yes** or **no**.` );
-		return { content: "The draft is on screen with the question \"Send it?\".", final: true, draft: { message, replyTo } };
 	}
 
 	return {
@@ -206,8 +215,19 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
 		/** The visitor's reply after "What would you like to say?": the message, with any email address as the reply-to. */
 		draftReply( text, emit ) {
 			const message = text.trim();
-			const replyTo = message.match( EMAIL_IN_TEXT )?.[0] ?? "";
-			return draftOf( message, replyTo, emit );
+			return draftOf( message, emailIn( message ), emit );
+		},
+
+		showDraft,
+
+		/** A reminder at the end of an answer while a draft waits for yes or no. */
+		reminder( draft ) {
+			return `Your message to ${ owner } is still waiting. Reply **yes** to send it or **no** to cancel${ draft?.replyTo ? "" : ", or send your email address to add it" }.`;
+		},
+
+		/** What the model should know while a draft waits. */
+		note( draft ) {
+			return `<agent-state>A message to ${ owner } is waiting for the visitor's yes or no, not sent yet: "${ draft.message }"${ draft.replyTo ? ` (reply to ${ draft.replyTo })` : " (no reply address)" }. If this message changes what it should say, call send_message with the whole revised message and reply_to. Otherwise just answer it, and don't mention how to send, cancel or change the draft: a reminder that says so is added after your answer.</agent-state>`;
 		},
 
 		/** After the visitor replies "yes": save, then deliver. Returns what to tell the visitor. */
