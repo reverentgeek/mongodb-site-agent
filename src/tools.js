@@ -263,16 +263,21 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
  *
  *   <form name="agent-message" data-netlify="true" netlify-honeypot="bot-field" hidden>
  *     <input name="message"><input name="email"><input name="session"><input name="bot-field">
+ *     <input type="hidden" name="subject" data-remove-prefix>
  *   </form>
  *
  * `path` is a page of yours that has the form, served as a static file. Without `siteUrl`,
  * it posts to the site the request came to, so a deploy preview posts to its own forms.
  * Netlify uses the `email` field as the notification's Reply-To.
+ *
+ * `subject` sets the notification email's subject line, over the one in the Netlify UI
+ * (which may be set for every form). The form needs the field too:
+ * `<input type="hidden" name="subject" data-remove-prefix>`.
  */
-export function netlifyFormDelivery( { siteUrl, path = "/", formName = "agent-message", fetchImpl = fetch, timeoutMs = 8000 } = {} ) {
+export function netlifyFormDelivery( { siteUrl, path = "/", formName = "agent-message", subject, fetchImpl = fetch, timeoutMs = 8000 } = {} ) {
 	return async function deliver( { message, replyTo, sessionId, origin } ) {
 		const url = new URL( path, siteUrl ?? origin );
-		const body = new URLSearchParams( { "form-name": formName, message, email: replyTo ?? "", session: sessionId ?? "", "bot-field": "" } );
+		const body = new URLSearchParams( { "form-name": formName, message, email: replyTo ?? "", session: sessionId ?? "", ...( subject ? { subject } : {} ), "bot-field": "" } );
 		const response = await fetchImpl( url, {
 			method: "POST",
 			headers: { "Content-Type": "application/x-www-form-urlencoded" },

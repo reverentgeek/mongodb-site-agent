@@ -331,5 +331,9 @@ describe( "sending a message", () => {
 		const here = netlifyFormDelivery( { path: "/thanks/", fetchImpl: async url => ( calls.push( { url: String( url ) } ), new Response( "ok" ) ) } );
 		await here( { message: "x", origin: "https://deploy-preview-9--x.netlify.app" } );
 		assert.equal( calls.at( -1 ).url, "https://deploy-preview-9--x.netlify.app/thanks/" );
+		// A subject for the notification email, when one is given
+		const titled = netlifyFormDelivery( { siteUrl: "https://x.dev", subject: "Site agent message", fetchImpl: async ( url, init ) => ( calls.push( { init } ), new Response( "ok" ) ) } );
+		await titled( { message: "x" } );
+		assert.equal( new URLSearchParams( String( calls.at( -1 ).init.body ) ).get( "subject" ), "Site agent message" );
 	} );
 } );

@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.4.5
+pnpm add github:reverentgeek/mongodb-site-agent#v0.4.6
 ```
 
 ```js
@@ -229,8 +229,11 @@ createAskHandler( {
 ```html
 <form name="agent-message" data-netlify="true" netlify-honeypot="bot-field" hidden>
   <input name="message"><input name="email"><input name="session"><input name="bot-field">
+  <input type="hidden" name="subject" data-remove-prefix>
 </form>
 ```
+
+Pass `subject` (`netlifyFormDelivery( { path, subject: "Site agent message" } )`) to give the notification email its own subject line. It overrides the one set in the Netlify UI, which may cover every form on the site.
 
 Turn on form detection in Netlify (Forms, then Enable form detection) and set up a notification email. Netlify's docs show browser posts to any path on the site; a post from a function isn't documented, so send a test message after you deploy, and check Netlify's spam list if it doesn't show up. Forms are unlimited on Netlify's credit-based plans; on a legacy Free or Starter plan, a site gets 100 submissions a month across all its forms. Any other delivery works the same way: `deliver` is just `async ( { message, replyTo, sessionId, origin } ) => {}`.
 
