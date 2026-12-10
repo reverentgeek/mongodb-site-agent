@@ -32,7 +32,9 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		quest: Annotation( { reducer: ( _, b ) => b, default: () => null } ),
 		draft: Annotation( { reducer: ( _, b ) => b, default: () => null } ),
 		// After "What would you like to say?", the next message is the draft
-		awaitingMessage: Annotation( { reducer: ( _, b ) => b, default: () => false } )
+		awaitingMessage: Annotation( { reducer: ( _, b ) => b, default: () => false } ),
+		// A draft the visitor just said "no" to, kept for one more turn ("wait, send it after all")
+		cancelled: Annotation( { reducer: ( _, b ) => b, default: () => null } )
 	} );
 
 	const definitions = toolsets.flatMap( t => t.definitions ).map( d => ( { ...d, eager_input_streaming: true } ) );
@@ -57,12 +59,13 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 			// Code, not the model, decides this reply is the message ("Do you draw dogs?" isn't a question to answer here)
 			turn.tools.push( "draft_reply" );
 			const result = messageTools.draftReply( state.question, emit );
-			return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft: result.draft ?? null, awaitingMessage: result.awaitingMessage === true };
+			return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft: result.draft ?? null, awaitingMessage: result.awaitingMessage === true, cancelled: null };
 		}
 
 		const notes = [
 			quest?.status === "active" && `<agent-state>The visitor is playing the avatar quest, on question ${ quest.index + 1 }. If this message answers it, call check_quest_answer.</agent-state>`,
-			state.draft && messageTools && messageTools.note( state.draft )
+			state.draft && messageTools && messageTools.note( state.draft ),
+			state.cancelled && messageTools && messageTools.cancelledNote( state.cancelled )
 		].filter( Boolean ).map( n => `\n\n${ n }` ).join( "" );
 		const messages = [ ...state.turns.slice( -settings.historyTurns ), { role: "user", content: userMessage( state.question, ctx.hits ) + notes } ];
 
@@ -122,7 +125,7 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		if ( !answer.trim() ) emit( "Sorry, I couldn't finish that answer. Please try again." ); // a turn of only thinking
 		// A draft that was waiting keeps waiting, unless the model replaced it; say so, last, so "yes" means it
 		if ( !draft && state.draft && messageTools ) emit( messageTools.reminder( state.draft ) );
-		return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft: draft ?? state.draft, awaitingMessage };
+		return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft: draft ?? state.draft, awaitingMessage, cancelled: null };
 	}
 
 	async function confirm( state, config ) {
@@ -140,7 +143,7 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 				text = await messageTools.send( state.draft, ctx );
 			}
 			config.writer( { type: "text", text } );
-			return new Command( { update: { draft: null, turns: said( text ) }, goto: END } );
+			return new Command( { update: { draft: null, cancelled: choice === "no" ? state.draft : null, turns: said( text ) }, goto: END } );
 		}
 		const email = emailIn( reply );
 		if ( email ) {

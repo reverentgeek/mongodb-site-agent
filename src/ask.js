@@ -113,7 +113,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 
 		let relevant = [];
 		let topScore = 0;
-		let reason = null; // why the model is called: "content", "message", "quest" or "tools"
+		let reason = null; // why the model is called: "content", "message", "quest", "cancelled" or "tools"
 		let forceTool = null;
 		if ( needsSearch ) {
 			// A follow-up ("how do I run it?") means little alone, so search with the last question too
@@ -132,6 +132,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			if ( state.awaitingMessage && tools.message && !paused ) reason = "message"; // the reply to "What would you like to say?"
 			else if ( relevant.length ) reason = "content";
 			else if ( state.quest?.status === "active" && tools.quest ) reason = "quest"; // "B" matches no page
+			else if ( state.cancelled && tools.message ) reason = "cancelled"; // "wait, send it after all" matches no page either
 			else {
 				// The same cutoff, scored against what the tools do, so an off-topic question still
 				// costs no LLM call. With the last question too, if there is one.

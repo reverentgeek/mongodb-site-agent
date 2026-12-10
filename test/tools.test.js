@@ -231,6 +231,26 @@ describe( "sending a message", () => {
 		assert.equal( data.inserts.messages, undefined );
 	} );
 
+	it( "sends a draft cancelled a turn ago, if the visitor changes their mind", async () => {
+		const { db } = fakeDb( { score: 0.2 } ); // "send that draft" matches no page
+		const delivered = [];
+		const anthropic = scriptedAnthropic( [ { tool: draft }, { tool: draft } ] );
+		const reranker = async ( q, texts ) => texts.map( () => ( /Tell Pat/.test( q.split( "\n" ).at( -1 ) ) ? 0.8 : 0.2 ) );
+		const ask = agent( { anthropic, db, tools: { message: { deliver: async m => delivered.push( m ) } }, reranker } );
+		await say( ask, "Tell Pat I loved the talk" );
+		await say( ask, "no" );
+		const again = await say( ask, "Wait, I changed my mind. Can you send that draft?" );
+		assert.equal( again.done.gated, false );
+		assert.match( anthropic.calls[1].messages.at( -1 ).content, /The visitor just cancelled this message to Pat, so it wasn't sent: "Loved your talk!"/ );
+		assert.match( again.text, /^Here's your message to Pat:/ );
+		assert.equal( ( await say( ask, "yes" ) ).text, "Sent! Pat will see it soon." );
+		assert.equal( delivered.length, 1 );
+		// Only for one turn: after that, an off-topic question is gated again
+		await say( ask, "no" );
+		await say( ask, "What's the weather?" );
+		assert.equal( ( await say( ask, "What's the capital of Peru?" ) ).done.gated, true );
+	} );
+
 	it( "keeps a draft waiting while it answers something else, and adds an email address in code", async () => {
 		const { db } = fakeDb();
 		const delivered = [];

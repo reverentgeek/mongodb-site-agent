@@ -225,6 +225,11 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
 			return `Your message to ${ owner } is still waiting. Reply **yes** to send it or **no** to cancel${ draft?.replyTo ? "" : ", or send your email address to add it" }.`;
 		},
 
+		/** What the model should know the turn after the visitor cancelled a draft. */
+		cancelledNote( draft ) {
+			return `<agent-state>The visitor just cancelled this message to ${ owner }, so it wasn't sent: "${ draft.message }"${ draft.replyTo ? ` (reply to ${ draft.replyTo })` : "" }. If they want it sent after all, call send_message with that message and reply_to (it shows the draft again for a yes or no).</agent-state>`;
+		},
+
 		/** What the model should know while a draft waits. */
 		note( draft ) {
 			return `<agent-state>A message to ${ owner } is waiting for the visitor's yes or no, not sent yet: "${ draft.message }"${ draft.replyTo ? ` (reply to ${ draft.replyTo })` : " (no reply address)" }. If this message changes what it should say, call send_message with the whole revised message and reply_to. Otherwise just answer it, and don't mention how to send, cancel or change the draft: a reminder that says so is added after your answer.</agent-state>`;
