@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.4.6
+pnpm add github:reverentgeek/mongodb-site-agent#v0.4.7
 ```
 
 ```js
@@ -159,7 +159,7 @@ For each `POST { question, sessionId, token }` it:
 1. Checks the kill switch, the input (up to 500 characters), the Cloudflare Turnstile token (when `TURNSTILE_SECRET` is set) and a daily limit per salted IP hash.
 2. Loads the conversation from the LangGraph checkpointer, so follow-ups like "How do I run it?" work. The search uses the previous question too. If the conversation is paused waiting for a "yes" or "no" to a message draft, a "yes" or "no" resumes it and nothing else happens.
 3. Finds 20 candidates with `$vectorSearch`, or with hybrid search when `searchOptions.textIndex` is set, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
-4. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call. With tools on, two exceptions: a quest answer ("B" matches no page), and a question that clears the same cutoff against the tools' descriptions ("Do you have a coupon code?").
+4. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call. With tools on, a few exceptions, decided by code: a quest answer ("B" matches no page; code grades it, with no search and no LLM call), a question that names the quest ("Start the quest again") or comes right after one ended ("try again"), and a question that clears the same cutoff against the tools' descriptions ("Do you have a coupon code?").
 5. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`). Claude can call the tools along the way.
 6. Logs the question, top score, timing, token usage and any tools called to `questions`. Conversations expire a day after their last message, and logs, messages, rewards and rate-limit counters after 90 days, through TTL indexes (`pnpm run create-index` creates them).
 
@@ -220,7 +220,7 @@ createAskHandler( {
 } );
 ```
 
-**The avatar quest** asks 3 multiple-choice questions, picked at random from yours, and all 3 right shows the code. The answers never go to the model, and the grader reads the visitor's reply, not anything the model passes. A reply that doesn't pick one choice doesn't count. A wrong answer ends the quest. A visitor can start 3 quests a day (by hashed IP, so a new session doesn't reset it), and a quest ends after 8 messages. The code is one you create in your store (with a usage limit and an end date), so a shared code costs only what you allow.
+**The avatar quest** asks 3 multiple-choice questions, picked at random from yours, and all 3 right shows the code. It's open book: the visitor can ask the agent anything while it's on, including questions that help with a quest question, and the open question is shown again after each answer. Code grades a reply that's a letter, or exactly the words of one choice, with no model call; anything else, like "Is it 48 hours?", is answered as a question. The right answers never go to the model. A wrong answer ends the quest, and "start the quest again" (or "try again" right after) starts a new one with new questions, without the model choosing to: code routes it to `start_avatar_quest`. A visitor can start 3 quests a day (by hashed IP, so a new session doesn't reset it). The code is one you create in your store (with a usage limit and an end date), so a shared code costs only what you allow.
 
 **Messages** start when a question clearly asks to send one: it scores at least 0.7 against the message tool's description (`routeScore`), and then Claude has to call `send_message` (a forced `tool_choice`). With the visitor's words, Claude drafts them; without, the tool asks "What would you like to say?" and drafts the visitor's next reply word for word, with any email address as the reply-to. Left to itself, Claude would sometimes ask in its own words and then answer the reply ("Do you draw dogs?") instead of drafting it. Drafts are shown to the visitor exactly as they'll be sent, and sent only when the visitor replies "yes". The graph pauses with LangGraph's `interrupt()` between the two requests. "no" cancels the draft, but it's kept for one more turn, which skips the score gate, so "wait, send it after all" brings it back. A reply with an email address ("Did you forget my email? It's sam@example.com") adds it as the reply-to, in code, and shows the draft again. Anything else is answered like any question (off-topic ones still get the canned reply), the draft keeps waiting, and the answer ends with a reminder; Claude sees the waiting draft, so "actually, say I loved the demo" revises it with `send_message`. Each message is saved to the `messages` collection before `deliver` is called, so a failed delivery loses nothing. A visitor can send 3 messages a day (cancelled drafts don't count).
 

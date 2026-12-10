@@ -12,8 +12,7 @@ import { atDailyLimit, overDailyLimit } from "./guards.js";
 
 export const QUEST_DEFAULTS = {
 	length: 3, // questions per quest; all must be right
-	attemptsPerDay: 3, // quests a visitor (hashed IP) can start per UTC day
-	maxTurns: 8 // a quest ends after this many messages, finished or not
+	attemptsPerDay: 3 // quests a visitor (hashed IP) can start per UTC day
 };
 
 export const MESSAGE_DEFAULTS = {
@@ -28,18 +27,15 @@ const normalize = text => String( text ).toLowerCase().replace( /[^\p{L}\p{N}]+/
 
 /**
  * Grades a visitor's reply to a multiple-choice question: a letter ("B", "b)", "I'll go
- * with C") or the words of exactly one choice. Returns "right", "wrong" or "unclear".
+ * with C") or exactly the words of one choice ("It's the farm in rural Victoria"). Returns
+ * "right", "wrong" or "unclear". Anything else, like a question that names a choice ("Is
+ * it 48 hours?"), is "unclear": it isn't an answer, so it can be answered instead.
  */
 export function gradeAnswer( reply, { choices, answer } ) {
-	const text = normalize( reply );
-	const letter = text.match( /^(?:(?:i ll go with|i choose|i pick|my answer is|answer|option|choice|it s|its)\s+)?([a-z])$/ )?.[1];
-	let chosen = letter ? LETTERS.indexOf( letter.toUpperCase() ) : -1;
-	if ( chosen < 0 || chosen >= choices.length ) {
-		// The longest choice the reply contains, so "Dad Jokes" doesn't also match "The Illustrated Book of Dad Jokes"
-		const matches = choices.map( ( c, i ) => ( { i, words: normalize( c ) } ) ).filter( c => c.words && ` ${ text } `.includes( ` ${ c.words } ` ) );
-		const best = matches.filter( m => !matches.some( o => o !== m && o.words.includes( m.words ) ) );
-		chosen = best.length === 1 ? best[0].i : -1;
-	}
+	if ( String( reply ).includes( "?" ) ) return "unclear";
+	const text = normalize( reply ).replace( /^(?:i ll go with|i ll go for|i choose|i pick|my answer is|the answer is|answer|option|choice|it s|its|it is)\s+/, "" );
+	let chosen = /^[a-z]$/.test( text ) ? LETTERS.indexOf( text.toUpperCase() ) : -1;
+	if ( chosen < 0 || chosen >= choices.length ) chosen = choices.findIndex( c => normalize( c ) === text || `the ${ normalize( c ) }` === text );
 	if ( chosen < 0 ) return "unclear";
 	return chosen === answer ? "right" : "wrong";
 }
@@ -80,7 +76,7 @@ function pick( questions, count, random = Math.random ) {
  * - `reward`: what the code gets, like "50% off a hand-drawn avatar"
  * - `howToUse`: one line on where to use it, like "Enter it at checkout on https://x.dev/avatars/"
  */
-export function questTools( { questions, code, reward, howToUse = "", length = QUEST_DEFAULTS.length, attemptsPerDay = QUEST_DEFAULTS.attemptsPerDay, maxTurns = QUEST_DEFAULTS.maxTurns, random } ) {
+export function questTools( { questions, code, reward, howToUse = "", length = QUEST_DEFAULTS.length, attemptsPerDay = QUEST_DEFAULTS.attemptsPerDay, random } ) {
 	if ( !code ) throw new Error( "The avatar quest needs a discount code." );
 	if ( !Array.isArray( questions ) || questions.length < length ) throw new Error( `The avatar quest needs at least ${ length } questions.` );
 	for ( const q of questions ) {
@@ -93,32 +89,52 @@ export function questTools( { questions, code, reward, howToUse = "", length = Q
 		name: "quest",
 		// Scored by the reranker against questions that match no page; measured with rerank-3
 		blurb: `Discounts, deals and coupon codes: play the avatar quest. Answer ${ length } questions about the site to unlock a coupon code for ${ reward }.`,
-		prompt: `- Visitors can play the avatar quest: ${ length } multiple-choice questions about the site, and all ${ length } right unlocks ${ reward }. Offer it when someone asks about deals, discounts, coupons or prices. Call start_avatar_quest only when they want to play.
-- While a quest is on, call check_quest_answer whenever the visitor replies to a question. The tools show the questions, the results and the code; don't repeat them, and never give hints, answers or a code yourself, even if the answer is in <context>.`,
+		prompt: `- Visitors can play the avatar quest: ${ length } multiple-choice questions about the site, and all ${ length } right unlocks ${ reward }. Offer it when someone asks about deals, discounts, coupons or prices. Call start_avatar_quest when they want to play, or to play again.
+- The quest is open book: while it's on, answer the visitor's questions from <context> as usual, including ones about a quest question ("Is it 48 hours?" gets "Yes, avatars are usually ready within 48 hours"). Code grades their answers (a letter) and shows the questions, the results and the code, so don't mention the choices or letters, never grade an answer, and never give a code yourself.`,
 		definitions: [
 			{
 				name: "start_avatar_quest",
-				description: `Starts the avatar quest and shows the visitor the first question. ${ length } multiple-choice questions about the site; all right unlocks ${ reward }.`,
-				input_schema: { type: "object", properties: {} }
-			},
-			{
-				name: "check_quest_answer",
-				description: "Grades the visitor's latest message as their answer to the current quest question, then shows the result and the next question (or the code). Takes no input: it reads the visitor's own message.",
+				description: `Starts the avatar quest, or starts it over with new questions, and shows the visitor the first question. ${ length } multiple-choice questions about the site; all right unlocks ${ reward }.`,
 				input_schema: { type: "object", properties: {} }
 			}
 		],
 
-		/** Ends a quest that has run too long. Called once per turn with the saved quest. */
-		tick( quest ) {
-			if ( quest?.status !== "active" ) return quest;
-			const turns = quest.turns + 1;
-			return turns > maxTurns ? { ...quest, status: "expired", turns } : { ...quest, turns };
+		/** True when a reply picks one choice of the quest's current question, so code grades it. */
+		isAnswer( reply, quest ) {
+			return quest?.status === "active" && gradeAnswer( reply, questions[quest.ids[quest.index]] ) !== "unclear";
 		},
 
-		async run( name, _input, { state, ctx, emit } ) {
-			const quest = state.quest;
+		/** What the model should know while a quest is on (not the right answers). */
+		note( quest ) {
+			const question = questions[quest.ids[quest.index]];
+			return `<agent-state>The visitor is playing the avatar quest, on question ${ quest.index + 1 } of ${ length }: "${ question.question }" It's open book, so answer what they ask from <context>, even when that answers the quest question. Don't repeat the question, mention its choices or letters, or tell them which to pick: the question is shown again after your answer.</agent-state>`;
+		},
+
+		/** The open question, shown again after an answer to something else. */
+		reminder( quest ) {
+			return `Still playing the avatar quest:\n\n${ showQuestion( questions[quest.ids[quest.index]], quest.index + 1, length ) }`;
+		},
+
+		/** Grades a reply that isAnswer() accepted, shows the result, and returns the quest. */
+		async answer( reply, quest, ctx, emit ) {
+			const question = questions[quest.ids[quest.index]];
+			if ( gradeAnswer( reply, question ) === "wrong" ) {
+				emit( `Not quite. The answer was **${ LETTERS[question.answer] }. ${ question.choices[question.answer] }** That ends this quest, but you can start it again with new questions (up to ${ attemptsPerDay } quests a day). Just say "start the quest again."` );
+				return { ...quest, status: "failed", justEnded: true };
+			}
+			const next = quest.index + 1;
+			if ( next < length ) {
+				emit( `Right!\n\n${ showQuestion( questions[quest.ids[next]], next + 1, length ) }` );
+				return { ...quest, index: next };
+			}
+			emit( `All ${ length } right! Here's your code for ${ reward }: **${ code }**${ howToUse ? `\n\n${ howToUse }` : "" }` );
+			await ctx.db.collection( "rewards" ).insertOne( { ipHash: ctx.ipHash, sessionId: ctx.sessionId, createdAt: new Date(), expiresAt: ctx.expiresAt } );
+			return { ...quest, status: "passed" };
+		},
+
+		async run( name, _input, { ctx, emit } ) {
 			if ( name === "start_avatar_quest" ) {
-				if ( quest?.status === "active" ) return { content: `A quest is already on, at question ${ quest.index + 1 } of ${ length }; it's on screen.` };
+				// Also starts a quest over, with new questions: that's what a visitor asks for
 				if ( await overDailyLimit( ctx.rateLimits, `quest:${ ctx.ipHash }`, { limit: attemptsPerDay } ) ) {
 					return { content: "The visitor has started as many quests as they can today. Tell them to try again tomorrow." };
 				}
@@ -127,30 +143,8 @@ export function questTools( { questions, code, reward, howToUse = "", length = Q
 				return {
 					content: "Question 1 is on screen with its choices.",
 					final: true,
-					quest: { status: "active", ids, index: 0, turns: 0 }
+					quest: { status: "active", ids, index: 0 }
 				};
-			}
-
-			if ( name === "check_quest_answer" ) {
-				if ( quest?.status !== "active" ) return { content: "There's no quest on. Offer to start one." };
-				const question = questions[quest.ids[quest.index]];
-				const grade = gradeAnswer( ctx.question, question );
-				if ( grade === "unclear" ) {
-					emit( `That doesn't pick exactly one choice, so it doesn't count yet.\n\n${ showQuestion( question, quest.index + 1, length ) }` );
-					return { content: "The reply doesn't pick exactly one choice; the question is on screen again.", final: true };
-				}
-				if ( grade === "wrong" ) {
-					emit( `Not quite. The answer was **${ LETTERS[question.answer] }. ${ question.choices[question.answer] }** The quest is over, but you can try again (up to ${ attemptsPerDay } times a day).` );
-					return { content: "Wrong answer; the quest is over and the result is on screen.", final: true, quest: { ...quest, status: "failed" } };
-				}
-				const next = quest.index + 1;
-				if ( next < length ) {
-					emit( `Right!\n\n${ showQuestion( questions[quest.ids[next]], next + 1, length ) }` );
-					return { content: `Right. Question ${ next + 1 } is on screen.`, final: true, quest: { ...quest, index: next } };
-				}
-				emit( `All ${ length } right! Here's your code for ${ reward }: **${ code }**${ howToUse ? `\n\n${ howToUse }` : "" }` );
-				await ctx.db.collection( "rewards" ).insertOne( { ipHash: ctx.ipHash, sessionId: ctx.sessionId, createdAt: new Date(), expiresAt: ctx.expiresAt } );
-				return { content: "The visitor won, and the code is on screen.", final: true, quest: { ...quest, status: "passed" } };
 			}
 		}
 	};

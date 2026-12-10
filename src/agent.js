@@ -51,9 +51,17 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 			answer += piece;
 			config.writer( { type: "text", text: piece } );
 		};
-		let quest = questTools ? questTools.tick( state.quest ) : state.quest;
+		// A quest that ended last turn ("start it again") is only news for one turn
+		let quest = state.quest?.justEnded ? { ...state.quest, justEnded: false } : state.quest;
 		let draft = null;
 		let awaitingMessage = false;
+
+		if ( !state.awaitingMessage && questTools?.isAnswer( state.question, quest ) ) {
+			// A letter for the open quest question: code grades it, with no model call
+			turn.tools.push( "quest_answer" );
+			quest = await questTools.answer( state.question, quest, ctx, emit );
+			return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, cancelled: null };
+		}
 
 		if ( state.awaitingMessage && messageTools ) {
 			// Code, not the model, decides this reply is the message ("Do you draw dogs?" isn't a question to answer here)
@@ -63,7 +71,7 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		}
 
 		const notes = [
-			quest?.status === "active" && `<agent-state>The visitor is playing the avatar quest, on question ${ quest.index + 1 }. If this message answers it, call check_quest_answer.</agent-state>`,
+			quest?.status === "active" && questTools && questTools.note( quest ),
 			state.draft && messageTools && messageTools.note( state.draft ),
 			state.cancelled && messageTools && messageTools.cancelledNote( state.cancelled )
 		].filter( Boolean ).map( n => `\n\n${ n }` ).join( "" );
@@ -125,6 +133,8 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		if ( !answer.trim() ) emit( "Sorry, I couldn't finish that answer. Please try again." ); // a turn of only thinking
 		// A draft that was waiting keeps waiting, unless the model replaced it; say so, last, so "yes" means it
 		if ( !draft && state.draft && messageTools ) emit( messageTools.reminder( state.draft ) );
+		// And a quest question that's still open is shown again (unless the quest just started)
+		else if ( quest?.status === "active" && quest === state.quest && questTools ) emit( questTools.reminder( quest ) );
 		return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft: draft ?? state.draft, awaitingMessage, cancelled: null };
 	}
 

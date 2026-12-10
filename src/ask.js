@@ -109,11 +109,14 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		const paused = waitingForReply( saved );
 		// A "yes", a "no" or an email address for a waiting draft needs no search: it only
 		// resumes the graph. Anything else is answered, so it's searched for.
-		const needsSearch = !paused || ( confirmation( question ) === null && !emailIn( question ) );
+		// A letter for an open quest question is graded by code, so it needs no search either.
+		const questToolset = toolsets.find( t => t.name === "quest" );
+		const questAnswer = !paused && !state.awaitingMessage && ( questToolset?.isAnswer( question, state.quest ) ?? false );
+		const needsSearch = !questAnswer && ( !paused || ( confirmation( question ) === null && !emailIn( question ) ) );
 
 		let relevant = [];
 		let topScore = 0;
-		let reason = null; // why the model is called: "content", "message", "quest", "cancelled" or "tools"
+		let reason = questAnswer ? "quest" : null; // why the model is called: "content", "message", "quest", "cancelled" or "tools"
 		let forceTool = null;
 		if ( needsSearch ) {
 			// A follow-up ("how do I run it?") means little alone, so search with the last question too
@@ -131,7 +134,9 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			topScore = hits[0]?.score ?? 0;
 			if ( state.awaitingMessage && tools.message && !paused ) reason = "message"; // the reply to "What would you like to say?"
 			else if ( relevant.length ) reason = "content";
-			else if ( state.quest?.status === "active" && tools.quest ) reason = "quest"; // "B" matches no page
+			// The quest by name ("start the quest again"), or the turn after one ended ("try again"):
+			// code decides, since these score close to the gate either way
+			else if ( questToolset && ( QUEST.test( question ) || state.quest?.justEnded ) ) reason = "quest";
 			else if ( state.cancelled && tools.message ) reason = "cancelled"; // "wait, send it after all" matches no page either
 			else {
 				// The same cutoff, scored against what the tools do, so an off-topic question still
@@ -144,6 +149,8 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			const messageIndex = toolsets.findIndex( t => t.name === "message" );
 			// (Not while a draft waits: the model revises that one itself, if it's asked to)
 			if ( reason && messageIndex >= 0 && !state.awaitingMessage && !paused && ( toolScores[messageIndex] ?? 0 ) >= settings.routeScore ) forceTool = "send_message";
+			// And a clear request to play goes through start_avatar_quest
+			else if ( reason && questToolset && !state.awaitingMessage && !paused && startsQuest( question, state.quest ) ) forceTool = "start_avatar_quest";
 		}
 
 		const turn = { tools: [], usage: null, stopReason: null };
@@ -164,8 +171,8 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 
 		if ( needsSearch && !reason ) {
 			await record( { gated: true, ...( paused ? { draftWaiting: true } : {} ) } );
-			// A waiting draft stays paused, and the reply says so
-			const reminder = paused ? toolsets.find( t => t.name === "message" )?.reminder( state.draft ) : null;
+			// A waiting draft stays paused, and an open quest question stays open, and the reply says so
+			const reminder = paused ? toolsets.find( t => t.name === "message" )?.reminder( state.draft ) : state.quest?.status === "active" ? questToolset?.reminder( state.quest ) : null;
 			const reply = offTopicReply( site, toolsets ) + ( reminder ? `\n\n${ reminder }` : "" );
 			return new Response( [ line( { type: "sources", sources: [] } ), line( { type: "text", text: reply } ), line( { type: "done", gated: true } ) ].join( "" ), {
 				headers: { "Content-Type": "application/x-ndjson; charset=utf-8" }
@@ -215,4 +222,13 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 
 		return new Response( output, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" } } );
 	};
+}
+
+const QUEST = /\bquest\b/i;
+const PLAY = /\b(play|start|restart|begin|again|another|new|retry|try|go)\b/i;
+
+/** "Can I play the avatar quest?", "Start the quest again", or "try again" right after one ended. */
+function startsQuest( question, quest ) {
+	if ( QUEST.test( question ) ) return PLAY.test( question ) && !/^\s*(what|how|why|who|when)\b/i.test( question );
+	return quest?.justEnded === true && /\b(again|restart|retry|another|one more)\b/i.test( question );
 }
