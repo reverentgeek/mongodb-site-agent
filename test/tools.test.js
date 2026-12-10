@@ -180,6 +180,34 @@ describe( "sending a message", () => {
 		assert.equal( delivered.length, 1 );
 	} );
 
+	it( "asks what to say, then drafts the next reply word for word, even a question it could answer", async () => {
+		const { db, data } = fakeDb( { score: 0.2 } ); // the reply matches no page
+		const delivered = [];
+		const anthropic = scriptedAnthropic( [ { tool: { name: "send_message", input: {} } } ] );
+		const reranker = async ( q, texts ) => texts.map( () => ( /message/i.test( q ) ? 0.8 : 0.2 ) );
+		const ask = agent( { anthropic, db, tools: { message: { deliver: async m => delivered.push( m ) } }, reranker } );
+		assert.equal( ( await say( ask, "Send Pat a message" ) ).text, "What would you like to say to Pat? Include your email address if you'd like a reply." );
+		const out = await say( ask, "Do you draw dogs? I'd like a drawing of my dog. My email is sam@example.com." );
+		assert.equal( out.done.gated, false );
+		assert.match( out.text, /^Here's your message to Pat:\n\n> Do you draw dogs\? I'd like a drawing of my dog\. My email is sam@example\.com\.\n\nReply to: sam@example\.com\n\nSend it\?/ );
+		assert.equal( anthropic.calls.length, 1 ); // the reply was drafted by code, not the model
+		assert.deepEqual( anthropic.calls[0].tool_choice, { type: "tool", name: "send_message" } ); // routed: a clear request
+		assert.equal( ( await say( ask, "yes" ) ).text, "Sent! Pat will see it soon." );
+		assert.equal( delivered[0].replyTo, "sam@example.com" );
+		assert.deepEqual( data.questions.map( q => q.tools ), [ [ "send_message" ], [ "draft_reply" ], [ "confirm" ] ] );
+	} );
+
+	it( "routes only a clear request to send_message", async () => {
+		const { db } = fakeDb();
+		const anthropic = scriptedAnthropic( [ { text: "Pat writes about things." }, { text: "Pat's on the about page." } ] );
+		// Pages score 0.9; the message tool's description 0.65 for "contact", under the 0.7 to route
+		const reranker = async ( q, texts ) => texts.map( t => ( !t.startsWith( "Send Pat" ) ? 0.9 : /contact/.test( q ) ? 0.65 : 0.2 ) );
+		const ask = agent( { anthropic, db, tools: { message: {} }, reranker } );
+		await say( ask, "What does Pat write about?" );
+		await say( ask, "Is there a contact page?" );
+		assert.ok( anthropic.calls.every( c => !c.tool_choice ) );
+	} );
+
 	it( "keeps the message when delivery fails", async () => {
 		const { db, data } = fakeDb();
 		const anthropic = scriptedAnthropic( [ { tool: draft } ] );
@@ -218,7 +246,7 @@ describe( "sending a message", () => {
 
 	it( "keeps the tools defined on the last step, with tool use off", async () => {
 		const { db } = fakeDb();
-		const loop = { tool: { name: "send_message", input: { message: "" } } }; // an error, so the loop goes on
+		const loop = { tool: { name: "no_such_tool" } }; // an error, so the loop goes on
 		const anthropic = scriptedAnthropic( [ loop, loop, loop, { text: "Sorry." } ] );
 		const ask = agent( { anthropic, db, tools: { message: {} } } );
 		await say( ask, "Message Pat" );

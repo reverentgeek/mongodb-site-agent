@@ -23,6 +23,7 @@ export const MESSAGE_DEFAULTS = {
 
 const LETTERS = "ABCDEFGH";
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const EMAIL_IN_TEXT = /[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[a-z]{2,}/i;
 const normalize = text => String( text ).toLowerCase().replace( /[^\p{L}\p{N}]+/gu, " " ).trim();
 
 /**
@@ -158,18 +159,28 @@ export function questTools( { questions, code, reward, howToUse = "", length = Q
  *   (`origin` is the site the request came to, like https://example.com)
  */
 export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay, maxLength = MESSAGE_DEFAULTS.maxLength } ) {
+	function draftOf( message, replyTo, emit ) {
+		if ( message.length > maxLength ) {
+			emit( `That's over ${ maxLength } characters. Could you shorten it?` );
+			return { content: "The message was too long; the visitor was asked to shorten it.", final: true, awaitingMessage: true };
+		}
+		const quoted = message.split( "\n" ).map( l => `> ${ l }` ).join( "\n" );
+		emit( `Here's your message to ${ owner }:\n\n${ quoted }\n\n${ replyTo ? `Reply to: ${ replyTo }` : "(No email, so no reply.)" }\n\nSend it? Reply **yes** or **no**.` );
+		return { content: "The draft is on screen with the question \"Send it?\".", final: true, draft: { message, replyTo } };
+	}
+
 	return {
 		name: "message",
 		blurb: `Send ${ owner } a message: say what you'd like to tell ${ owner }, and the assistant sends it, with your email if you'd like a reply. Contact, get in touch, reach out.`,
-		prompt: `- Visitors can send ${ owner } a message. As soon as you know what they want to say, call send_message. If you asked what they'd like to say, their next reply is the message, however short or casual ("Just testing. Thanks!" is a message). Put an email address they include in reply_to, not in the message. Don't ask them to confirm or review it yourself, and never say a message was sent: send_message shows them the draft and asks yes or no.`,
+		prompt: `- Visitors can send ${ owner } a message. Whenever they ask you to send, pass along or tell ${ owner } something, call send_message, even if the message is a question you could answer (you can answer it too). With their words, pass them as the message (and an email address they gave as reply_to). Without them, call send_message with no message, and it asks. Never ask what to say yourself, never ask them to confirm, and never say a message was sent: send_message shows the draft and asks yes or no.`,
 		definitions: [
 			{
 				name: "send_message",
-				description: `Drafts a message from the visitor to ${ owner } and shows it to them; they reply yes to send it or no to cancel. Call it as soon as you have their words. It sends nothing by itself.`,
+				description: `Drafts a message from the visitor to ${ owner } and shows it to them; they reply yes to send it or no to cancel. It sends nothing by itself. Without a message, it asks the visitor what to say, and drafts their next reply.`,
 				input_schema: {
 					type: "object",
 					properties: {
-						message: { type: "string", description: `The message, in the visitor's words (up to ${ maxLength } characters)` },
+						message: { type: "string", description: `The message, in the visitor's words (up to ${ maxLength } characters). Leave it out if they haven't said what to say yet.` },
 						reply_to: { type: "string", description: "The visitor's email address, only if they gave one" }
 					},
 					required: [ "message" ]
@@ -181,18 +192,22 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
 			if ( name !== "send_message" ) return;
 			const message = typeof input?.message === "string" ? input.message.trim() : "";
 			const replyTo = typeof input?.reply_to === "string" && EMAIL.test( input.reply_to.trim() ) ? input.reply_to.trim() : "";
-			if ( !message ) return { content: "The message is empty. Ask what they'd like to say.", isError: true };
-			if ( message.length > maxLength ) return { content: `The message is over ${ maxLength } characters. Ask them to shorten it.`, isError: true };
 			if ( await atDailyLimit( ctx.rateLimits, `message:${ ctx.ipHash }`, { limit: perDay } ) ) {
 				return { content: "The visitor has sent as many messages as they can today. Tell them to try again tomorrow." };
 			}
-			const quoted = message.split( "\n" ).map( l => `> ${ l }` ).join( "\n" );
-			emit( `Here's your message to ${ owner }:\n\n${ quoted }\n\n${ replyTo ? `Reply to: ${ replyTo }` : "(No email, so no reply.)" }\n\nSend it? Reply **yes** or **no**.` );
-			return {
-				content: "The draft is on screen with the question \"Send it?\".",
-				final: true,
-				draft: { message, replyTo }
-			};
+			if ( !message ) {
+				// Code asks, and remembers it asked: the visitor's next reply becomes the draft, word for word
+				emit( `What would you like to say to ${ owner }? Include your email address if you'd like a reply.` );
+				return { content: "The visitor was asked what to say; their next message becomes the draft.", final: true, awaitingMessage: true };
+			}
+			return draftOf( message, replyTo, emit );
+		},
+
+		/** The visitor's reply after "What would you like to say?": the message, with any email address as the reply-to. */
+		draftReply( text, emit ) {
+			const message = text.trim();
+			const replyTo = message.match( EMAIL_IN_TEXT )?.[0] ?? "";
+			return draftOf( message, replyTo, emit );
 		},
 
 		/** After the visitor replies "yes": save, then deliver. Returns what to tell the visitor. */

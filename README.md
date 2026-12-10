@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.4.1
+pnpm add github:reverentgeek/mongodb-site-agent#v0.4.2
 ```
 
 ```js
@@ -222,7 +222,7 @@ createAskHandler( {
 
 **The avatar quest** asks 3 multiple-choice questions, picked at random from yours, and all 3 right shows the code. The answers never go to the model, and the grader reads the visitor's reply, not anything the model passes. A reply that doesn't pick one choice doesn't count. A wrong answer ends the quest. A visitor can start 3 quests a day (by hashed IP, so a new session doesn't reset it), and a quest ends after 8 messages. The code is one you create in your store (with a usage limit and an end date), so a shared code costs only what you allow.
 
-**Messages** are drafted by Claude in the visitor's words, shown to the visitor exactly as they'll be sent, and sent only when the visitor replies "yes". The graph pauses with LangGraph's `interrupt()` between the two requests. Anything other than yes or no cancels the draft and is answered as a new question. Each message is saved to the `messages` collection before `deliver` is called, so a failed delivery loses nothing. A visitor can send 3 messages a day (cancelled drafts don't count).
+**Messages** start when a question clearly asks to send one: it scores at least 0.7 against the message tool's description (`routeScore`), and then Claude has to call `send_message` (a forced `tool_choice`). With the visitor's words, Claude drafts them; without, the tool asks "What would you like to say?" and drafts the visitor's next reply word for word, with any email address as the reply-to. Left to itself, Claude would sometimes ask in its own words and then answer the reply ("Do you draw dogs?") instead of drafting it. Drafts are shown to the visitor exactly as they'll be sent, and sent only when the visitor replies "yes". The graph pauses with LangGraph's `interrupt()` between the two requests. Anything other than yes or no cancels the draft and is answered as a new question. Each message is saved to the `messages` collection before `deliver` is called, so a failed delivery loses nothing. A visitor can send 3 messages a day (cancelled drafts don't count).
 
 **Netlify Forms delivery.** `netlifyFormDelivery()` posts the message to a Netlify Form, which emails it to you, with the visitor's email (if they gave one) as the Reply-To. Netlify only accepts forms it found in your built HTML, so add a hidden one to a static page and pass that page's path (and leave out `siteUrl`, so a deploy preview posts to its own site):
 

@@ -26,6 +26,7 @@ export const ASK_DEFAULTS = {
 	dailyLimit: 50, // questions per visitor (hashed IP) per UTC day
 	historyTurns: 6, // earlier messages (3 questions and answers) sent with a follow-up
 	maxToolSteps: 3, // tool calls in a row before the model has to answer
+	routeScore: 0.7, // a question this close to a tool's description has to use that tool ("Send David a message")
 	logDays: 90 // how long questions, messages and rewards are kept
 };
 
@@ -69,6 +70,8 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 	} );
 	// What each tool does, for questions that match no page ("Do you have a coupon code?")
 	const toolBlurbs = toolsets.map( t => t.blurb );
+	// Also routes a clear request ("Send David a message") to its tool
+	const scoreTools = text => ( toolBlurbs.length && reranker ? reranker( text, toolBlurbs ).catch( () => [] ) : Promise.resolve( [] ) );
 
 	return async function ask( request, { ip } = {} ) {
 		if ( !enabled ) return json( 503, { error: "The assistant is offline right now." } );
@@ -108,27 +111,35 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 
 		let relevant = [];
 		let topScore = 0;
-		let reason = null; // why the model is called: "content", "quest" or "tools"
+		let reason = null; // why the model is called: "content", "message", "quest" or "tools"
+		let forceTool = null;
 		if ( answerToo ) {
 			// A follow-up ("how do I run it?") means little alone, so search with the last question too
 			const lastQuestion = state.turns?.findLast( t => t.role === "user" )?.content;
 			const query = lastQuestion ? `${ lastQuestion }\n${ question }` : question;
+			let toolScores;
 			try {
-				hits = await search( chunks, query, searchSettings );
+				// Scored against the tools at the same time as the search, so it adds no wait
+				[ hits, toolScores ] = await Promise.all( [ search( chunks, query, searchSettings ), scoreTools( question ) ] );
 			} catch ( err ) {
 				log.error( `search failed: ${ err?.message ?? err }` ); // a string: some log viewers drop Error objects
 				return json( 503, { error: "The assistant can't search the site right now. Try again in a moment." } );
 			}
 			relevant = hits.filter( h => h.score >= settings.minScore );
 			topScore = hits[0]?.score ?? 0;
-			if ( relevant.length ) reason = "content";
+			if ( state.awaitingMessage && tools.message ) reason = "message"; // the reply to "What would you like to say?"
+			else if ( relevant.length ) reason = "content";
 			else if ( state.quest?.status === "active" && tools.quest ) reason = "quest"; // "B" matches no page
-			else if ( toolBlurbs.length && reranker ) {
-				// The same cutoff, scored against what the tools do, so an off-topic question still costs no LLM call
-				// With the last question too, so "Just testing, thanks!" after "Send David a message" counts
-				const scores = await reranker( query, toolBlurbs ).catch( () => [] );
+			else {
+				// The same cutoff, scored against what the tools do, so an off-topic question still
+				// costs no LLM call. With the last question too, if there is one.
+				const scores = lastQuestion ? ( await scoreTools( query ) ).map( ( q, i ) => Math.max( q, toolScores[i] ?? 0 ) ) : toolScores;
 				if ( Math.max( 0, ...scores ) >= settings.minScore ) reason = "tools";
 			}
+			// A clear request to send a message has to go through send_message, which asks for
+			// the words or drafts them; left alone, the model sometimes just asks in its own words
+			const messageIndex = toolsets.findIndex( t => t.name === "message" );
+			if ( reason && messageIndex >= 0 && !state.awaitingMessage && ( toolScores[messageIndex] ?? 0 ) >= settings.routeScore ) forceTool = "send_message";
 		}
 
 		const turn = { tools: [], usage: null, stopReason: null };
@@ -164,6 +175,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			origin: new URL( request.url ).origin,
 			hits: relevant,
 			continued: paused, // the confirm node already said something this turn
+			forceTool,
 			turn,
 			expiresAt: new Date( Date.now() + settings.logDays * DAY_MS )
 		};
@@ -191,11 +203,11 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 					// Only the pages the answer links to: a quest question or a message draft lists none
 					send( { type: "sources", sources: sourcesOf( relevant ).filter( s => answer.includes( s.url ) ) } );
 					send( { type: "done", gated } );
-					await record( { gated, reason, tools: turn.tools, stopReason: turn.stopReason, usage: turn.usage, sources: relevant.map( r => r._id ) } );
+					await record( { gated, reason, forceTool, tools: turn.tools, stopReason: turn.stopReason, usage: turn.usage, sources: relevant.map( r => r._id ) } );
 				} catch ( err ) {
 					log.error( `ask failed: ${ err?.message ?? err }` );
 					send( { type: "error", message: "Something went wrong answering that. Please try again." } );
-					await record( { gated, reason, tools: turn.tools, error: String( err?.message ?? err ) } ).catch( () => {} );
+					await record( { gated, reason, forceTool, tools: turn.tools, error: String( err?.message ?? err ) } ).catch( () => {} );
 				} finally {
 					controller.close();
 				}

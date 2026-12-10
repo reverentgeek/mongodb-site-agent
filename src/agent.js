@@ -27,7 +27,9 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		question: Annotation(),
 		turns: Annotation( { reducer: ( a, b ) => [ ...a, ...b ].slice( -settings.historyTurns * 2 ), default: () => [] } ),
 		quest: Annotation( { reducer: ( _, b ) => b, default: () => null } ),
-		draft: Annotation( { reducer: ( _, b ) => b, default: () => null } )
+		draft: Annotation( { reducer: ( _, b ) => b, default: () => null } ),
+		// After "What would you like to say?", the next message is the draft
+		awaitingMessage: Annotation( { reducer: ( _, b ) => b, default: () => false } )
 	} );
 
 	const definitions = toolsets.flatMap( t => t.definitions ).map( d => ( { ...d, eager_input_streaming: true } ) );
@@ -47,10 +49,23 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		};
 		let quest = questTools ? questTools.tick( state.quest ) : state.quest;
 		let draft = null;
+		let awaitingMessage = false;
+
+		if ( state.awaitingMessage && messageTools ) {
+			// Code, not the model, decides this reply is the message ("Do you draw dogs?" isn't a question to answer here)
+			turn.tools.push( "draft_reply" );
+			const result = messageTools.draftReply( state.question, emit );
+			return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft: result.draft ?? null, awaitingMessage: result.awaitingMessage === true };
+		}
 
 		const notes = quest?.status === "active" ? `\n\n<agent-state>The visitor is playing the avatar quest, on question ${ quest.index + 1 }. If this message answers it, call check_quest_answer.</agent-state>` : "";
 		const messages = [ ...state.turns.slice( -settings.historyTurns ), { role: "user", content: userMessage( state.question, ctx.hits ) + notes } ];
 
+		// The handler routes a clear request to its tool; on the last step, Claude has to answer
+		const toolChoice = ( step ) => {
+			if ( step === 0 && ctx.forceTool && owner.has( ctx.forceTool ) ) return { tool_choice: { type: "tool", name: ctx.forceTool } };
+			return step === settings.maxToolSteps ? { tool_choice: { type: "none" } } : {};
+		};
 		for ( let step = 0; step < settings.maxToolSteps + 1; step++ ) {
 			const stream = anthropic.messages.stream( {
 				model: settings.model,
@@ -58,8 +73,8 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 				output_config: { effort: settings.effort },
 				system,
 				messages,
-				// The history may hold tool calls, so the tools stay defined; on the last step, Claude has to answer
-				...( definitions.length ? { tools: definitions, ...( step === settings.maxToolSteps ? { tool_choice: { type: "none" } } : {} ) } : {} )
+				// The history may hold tool calls, so the tools stay defined
+				...( definitions.length ? { tools: definitions, ...toolChoice( step ) } : {} )
 			} );
 			let started = false;
 			for await ( const event of stream ) {
@@ -88,6 +103,7 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 				const result = ( await toolset?.run( block.name, block.input, { state: { ...state, quest }, ctx: { ...ctx, question: state.question }, emit } ) ) ?? { content: `There's no tool named ${ block.name }.`, isError: true };
 				if ( "quest" in result ) quest = result.quest;
 				if ( result.draft ) draft = result.draft;
+				if ( result.awaitingMessage ) awaitingMessage = true;
 				final &&= result.final === true;
 				results.push( { type: "tool_result", tool_use_id: block.id, content: result.content, ...( result.isError ? { is_error: true } : {} ) } );
 			}
@@ -97,7 +113,7 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		}
 
 		if ( !answer.trim() ) emit( "Sorry, I couldn't finish that answer. Please try again." ); // a turn of only thinking
-		return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft };
+		return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft, awaitingMessage };
 	}
 
 	async function confirm( state, config ) {
