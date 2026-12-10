@@ -1,0 +1,140 @@
+// The agent as a LangGraph.js graph, with two nodes:
+//
+//   START -> agent -> (a message draft is waiting?) -> confirm -> END
+//                  \-> END
+//
+// - agent: Claude answers from the retrieved chunks, and can call the tools (the avatar
+//   quest, drafting a message). The tool loop is a plain loop inside the node, so the
+//   retrieved chunks and the tool calls never land in the saved state.
+// - confirm: pauses the graph with interrupt() until the visitor's next request, which
+//   resumes it with their reply. Only "yes" sends the message.
+//
+// Memory is the checkpointer: each session is a thread, and its state (the recent turns,
+// the quest's progress, a waiting draft) is saved in MongoDB between requests.
+//
+// Per-request values (the visitor's hashed IP, the chunks, the database) come in through
+// LangGraph's `context`, which isn't saved. Text for the visitor goes out through
+// `config.writer` (streamMode "custom").
+
+import { Annotation, END, interrupt, START, StateGraph } from "@langchain/langgraph";
+import { userMessage } from "./prompt.js";
+import { confirmation } from "./tools.js";
+
+const REFUSAL = "Sorry, I can't help with that one.";
+
+export function createAgentGraph( { anthropic, system, settings, toolsets = [], checkpointer } ) {
+	const State = Annotation.Root( {
+		question: Annotation(),
+		turns: Annotation( { reducer: ( a, b ) => [ ...a, ...b ].slice( -settings.historyTurns * 2 ), default: () => [] } ),
+		quest: Annotation( { reducer: ( _, b ) => b, default: () => null } ),
+		draft: Annotation( { reducer: ( _, b ) => b, default: () => null } )
+	} );
+
+	const definitions = toolsets.flatMap( t => t.definitions ).map( d => ( { ...d, eager_input_streaming: true } ) );
+	const owner = new Map( toolsets.flatMap( t => t.definitions.map( d => [ d.name, t ] ) ) );
+	const questTools = toolsets.find( t => t.name === "quest" );
+	const messageTools = toolsets.find( t => t.name === "message" );
+
+	async function agent( state, config ) {
+		const ctx = config.context;
+		const turn = ctx.turn;
+		let answer = "";
+		if ( ctx.continued ) config.writer( { type: "text", text: "\n\n" } ); // after "I didn't send that message"
+		const emit = ( text ) => {
+			const piece = answer && !answer.endsWith( "\n\n" ) ? `\n\n${ text }` : text;
+			answer += piece;
+			config.writer( { type: "text", text: piece } );
+		};
+		let quest = questTools ? questTools.tick( state.quest ) : state.quest;
+		let draft = null;
+
+		const notes = quest?.status === "active" ? `\n\n<agent-state>The visitor is playing the avatar quest, on question ${ quest.index + 1 }. If this message answers it, call check_quest_answer.</agent-state>` : "";
+		const messages = [ ...state.turns.slice( -settings.historyTurns ), { role: "user", content: userMessage( state.question, ctx.hits ) + notes } ];
+
+		for ( let step = 0; step < settings.maxToolSteps + 1; step++ ) {
+			const stream = anthropic.messages.stream( {
+				model: settings.model,
+				max_tokens: settings.maxTokens,
+				output_config: { effort: settings.effort },
+				system,
+				messages,
+				// The history may hold tool calls, so the tools stay defined; on the last step, Claude has to answer
+				...( definitions.length ? { tools: definitions, ...( step === settings.maxToolSteps ? { tool_choice: { type: "none" } } : {} ) } : {} )
+			} );
+			let started = false;
+			for await ( const event of stream ) {
+				if ( event.type === "content_block_delta" && event.delta.type === "text_delta" ) {
+					let text = event.delta.text;
+					if ( !started && answer && !answer.endsWith( "\n\n" ) ) text = `\n\n${ text.trimStart() }`;
+					started = true;
+					answer += text;
+					config.writer( { type: "text", text } );
+				}
+			}
+			const message = await stream.finalMessage();
+			turn.stopReason = message.stop_reason;
+			turn.usage = addUsage( turn.usage, message.usage );
+			if ( message.stop_reason === "refusal" ) {
+				emit( REFUSAL ); // Haiku 5.5 has no server-side fallback; say something rather than nothing
+				break;
+			}
+			if ( message.stop_reason !== "tool_use" ) break;
+
+			const results = [];
+			let final = true;
+			for ( const block of message.content.filter( b => b.type === "tool_use" ) ) {
+				turn.tools.push( block.name );
+				const toolset = owner.get( block.name );
+				const result = ( await toolset?.run( block.name, block.input, { state: { ...state, quest }, ctx: { ...ctx, question: state.question }, emit } ) ) ?? { content: `There's no tool named ${ block.name }.`, isError: true };
+				if ( "quest" in result ) quest = result.quest;
+				if ( result.draft ) draft = result.draft;
+				final &&= result.final === true;
+				results.push( { type: "tool_result", tool_use_id: block.id, content: result.content, ...( result.isError ? { is_error: true } : {} ) } );
+			}
+			// The tools showed the visitor everything (a question, the result, the draft): no need to ask the model again
+			if ( final ) break;
+			messages.push( { role: "assistant", content: message.content }, { role: "user", content: results } );
+		}
+
+		if ( !answer.trim() ) emit( "Sorry, I couldn't finish that answer. Please try again." ); // a turn of only thinking
+		return { turns: [ { role: "user", content: state.question }, { role: "assistant", content: answer.trim() } ], quest, draft };
+	}
+
+	async function confirm( state, config ) {
+		// The graph pauses here; the visitor's next request resumes it with their reply.
+		// A node starts over when it resumes, so nothing above this line has side effects.
+		const reply = interrupt( { draft: state.draft } );
+		const ctx = config.context;
+		ctx.turn.tools.push( "confirm" );
+		const choice = confirmation( reply );
+		let text;
+		if ( choice === "yes" ) text = await messageTools.send( state.draft, ctx );
+		else if ( choice === "no" ) text = "Okay, I didn't send it.";
+		else text = "I didn't send that message. Ask again whenever you're ready.";
+		config.writer( { type: "text", text } );
+		return { draft: null, turns: [ { role: "user", content: String( reply ) }, { role: "assistant", content: text } ] };
+	}
+
+	return new StateGraph( State )
+		.addNode( "agent", agent )
+		.addNode( "confirm", confirm )
+		.addEdge( START, "agent" )
+		.addConditionalEdges( "agent", s => ( s.draft && messageTools ? "confirm" : END ), [ "confirm", END ] )
+		.addEdge( "confirm", END )
+		.compile( { checkpointer } );
+}
+
+/** True when a thread is paused at an interrupt (not just a run that stopped part way). */
+export function waitingForReply( snapshot ) {
+	return snapshot?.tasks?.some( t => t.interrupts?.length > 0 ) ?? false;
+}
+
+function addUsage( total, usage ) {
+	if ( !usage ) return total;
+	if ( !total ) return { ...usage };
+	const sum = { ...total };
+	for ( const [ key, value ] of Object.entries( usage ) ) {
+		if ( typeof value === "number" ) sum[key] = ( sum[key] ?? 0 ) + value;
+	}
+	return sum;
+}

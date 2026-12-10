@@ -459,6 +459,18 @@ export function renderMarkdown( markdown ) {
 			fragment.append( el( "pre", {}, el( "code", { text: code.join( "\n" ) } ) ) );
 			continue;
 		}
+		if ( trimmed.startsWith( ">" ) ) {
+			// A quote (like a message draft): its lines, without the ">", rendered inside
+			flushParagraph();
+			flushList();
+			const quote = [];
+			for ( ; i < lines.length && lines[i].trim().startsWith( ">" ); i++ ) quote.push( lines[i].trim().replace( /^>\s?/, "" ) );
+			i--;
+			const blockquote = el( "blockquote" );
+			blockquote.append( renderMarkdown( quote.join( "\n" ) ) );
+			fragment.append( blockquote );
+			continue;
+		}
 		const bullet = trimmed.match( /^[-*]\s+(.*)$/ );
 		const numbered = trimmed.match( /^(\d+)\.\s+(.*)$/ );
 		if ( bullet || numbered ) {

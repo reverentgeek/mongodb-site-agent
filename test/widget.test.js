@@ -88,6 +88,17 @@ describe( "renderMarkdown", () => {
 		assert.equal( render( "[Click](javascript:alert(1))" ), "<p>Click)</p>" );
 	} );
 
+	it( "renders what the tools write: quest choices as a list, a draft as a quote", () => {
+		assert.equal(
+			render( "**Question 1 of 3:** How soon?\n\n- **A.** Within 48 hours\n- **B.** Within 2 weeks\n\nReply with a letter." ),
+			"<p><strong>Question 1 of 3:</strong> How soon?</p><ul><li><strong>A.</strong> Within 48 hours</li><li><strong>B.</strong> Within 2 weeks</li></ul><p>Reply with a letter.</p>"
+		);
+		assert.equal(
+			render( "Here's your message:\n\n> Loved your talk!\n> Thanks, Sam\n\nSend it? Reply **yes** or **no**." ),
+			"<p>Here's your message:</p><blockquote><p>Loved your talk! Thanks, Sam</p></blockquote><p>Send it? Reply <strong>yes</strong> or <strong>no</strong>.</p>"
+		);
+	} );
+
 	it( "renders lists and code blocks", () => {
 		assert.equal(
 			render( "- *first*\n- second\n\n```\nnpm test\n```" ),

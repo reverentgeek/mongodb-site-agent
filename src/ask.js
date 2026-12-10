@@ -9,9 +9,14 @@
 //   { "type": "done", "gated": false }
 //   { "type": "error", "message": "..." }      (instead of "done")
 
+import { randomUUID } from "node:crypto";
+import { Command } from "@langchain/langgraph";
+import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
+import { createAgentGraph, waitingForReply } from "./agent.js";
 import { hashIp, overDailyLimit, readBody, verifyTurnstile } from "./guards.js";
-import { offTopicReply, sourcesOf, systemPrompt, userMessage } from "./prompt.js";
+import { offTopicReply, sourcesOf, systemPrompt } from "./prompt.js";
 import { search } from "./search.js";
+import { confirmation, messageTools, questTools } from "./tools.js";
 
 export const ASK_DEFAULTS = {
 	model: "claude-haiku-5-5",
@@ -20,7 +25,8 @@ export const ASK_DEFAULTS = {
 	minScore: 0.55, // rerank score; see scripts/tune.js
 	dailyLimit: 50, // questions per visitor (hashed IP) per UTC day
 	historyTurns: 6, // earlier messages (3 questions and answers) sent with a follow-up
-	logDays: 90 // how long questions are kept
+	maxToolSteps: 3, // tool calls in a row before the model has to answer
+	logDays: 90 // how long questions, messages and rewards are kept
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -39,15 +45,30 @@ const line = event => `${ JSON.stringify( event ) }\n`;
  *   the $rerank stage (which needs MongoDB 9.0 or later, so not a free cluster)
  * - `searchOptions`: overrides for SEARCH_DEFAULTS, like `{ textIndex: "chunks_text" }`
  *   for hybrid search
+ * - `tools`: opt-in tools. `quest` takes questTools()'s options (questions, code, reward,
+ *   howToUse); `message` takes messageTools()'s (deliver, perDay). See tools.js.
+ * - `checkpointer`: where conversations are saved; by default a MongoDBSaver in `db` whose
+ *   documents expire a day after a conversation's last message
  */
-export function createAskHandler( { db, anthropic, site, turnstileSecret = "", ipSalt = "", enabled = true, reranker, searchOptions = {}, options = {}, log = console } ) {
+export function createAskHandler( { db, anthropic, site, turnstileSecret = "", ipSalt = "", enabled = true, reranker, searchOptions = {}, tools = {}, checkpointer, options = {}, log = console } ) {
 	const settings = { ...ASK_DEFAULTS, ...options };
 	const searchSettings = { ...searchOptions, reranker };
 	const chunks = db.collection( "chunks" );
-	const conversations = db.collection( "conversations" );
 	const questions = db.collection( "questions" );
 	const rateLimits = db.collection( "rate_limits" );
-	const system = systemPrompt( site );
+	const toolsets = [
+		tools.quest && questTools( tools.quest ),
+		tools.message && messageTools( { owner: site.owner, ...tools.message } )
+	].filter( Boolean );
+	const graph = createAgentGraph( {
+		anthropic,
+		system: systemPrompt( site, toolsets ),
+		settings,
+		toolsets,
+		checkpointer: checkpointer ?? new MongoDBSaver( { client: db.client, dbName: db.databaseName, ttl: DAY_MS / 1000 } )
+	} );
+	// What each tool does, for questions that match no page ("Do you have a coupon code?")
+	const toolBlurbs = toolsets.map( t => t.blurb );
 
 	return async function ask( request, { ip } = {} ) {
 		if ( !enabled ) return json( 503, { error: "The assistant is offline right now." } );
@@ -71,21 +92,44 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		}
 
 		const started = Date.now();
-		const history = sessionId ? ( await conversations.findOne( { _id: sessionId } ) )?.turns ?? [] : [];
-		const recent = history.slice( -settings.historyTurns );
-
-		// A follow-up ("how do I run it?") means little alone, so search with the last question too
-		const lastQuestion = recent.findLast( t => t.role === "user" )?.content;
-		let hits;
+		// Each session is a LangGraph thread; without a session id, nothing is remembered
+		const thread = { configurable: { thread_id: sessionId ?? randomUUID() } };
+		let saved, hits;
 		try {
-			hits = await search( chunks, lastQuestion ? `${ lastQuestion }\n${ question }` : question, searchSettings );
+			saved = await graph.getState( thread );
 		} catch ( err ) {
-			log.error( `search failed: ${ err?.message ?? err }` ); // a string: some log viewers drop Error objects
-			return json( 503, { error: "The assistant can't search the site right now. Try again in a moment." } );
+			log.error( `loading the conversation failed: ${ err?.message ?? err }` );
+			return json( 503, { error: "The assistant can't load the conversation right now. Try again in a moment." } );
 		}
-		const relevant = hits.filter( h => h.score >= settings.minScore );
-		const topScore = hits[0]?.score ?? 0;
+		const state = saved.values ?? {};
+		const paused = waitingForReply( saved );
+		// A "yes" or "no" to a waiting draft needs no search: it only resumes the graph
+		const answerToo = !paused || confirmation( question ) === null;
 
+		let relevant = [];
+		let topScore = 0;
+		let reason = null; // why the model is called: "content", "quest" or "tools"
+		if ( answerToo ) {
+			// A follow-up ("how do I run it?") means little alone, so search with the last question too
+			const lastQuestion = state.turns?.findLast( t => t.role === "user" )?.content;
+			try {
+				hits = await search( chunks, lastQuestion ? `${ lastQuestion }\n${ question }` : question, searchSettings );
+			} catch ( err ) {
+				log.error( `search failed: ${ err?.message ?? err }` ); // a string: some log viewers drop Error objects
+				return json( 503, { error: "The assistant can't search the site right now. Try again in a moment." } );
+			}
+			relevant = hits.filter( h => h.score >= settings.minScore );
+			topScore = hits[0]?.score ?? 0;
+			if ( relevant.length ) reason = "content";
+			else if ( state.quest?.status === "active" && tools.quest ) reason = "quest"; // "B" matches no page
+			else if ( toolBlurbs.length && reranker ) {
+				// The same cutoff, scored against what the tools do, so an off-topic question still costs no LLM call
+				const scores = await reranker( question, toolBlurbs ).catch( () => [] );
+				if ( Math.max( 0, ...scores ) >= settings.minScore ) reason = "tools";
+			}
+		}
+
+		const turn = { tools: [], usage: null, stopReason: null };
 		const record = async ( fields ) => {
 			const now = new Date();
 			await questions.insertOne( {
@@ -101,58 +145,50 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			} );
 		};
 
-		if ( relevant.length === 0 ) {
+		if ( !paused && !reason ) {
 			await record( { gated: true } );
-			const reply = offTopicReply( site );
+			const reply = offTopicReply( site, toolsets );
 			return new Response( [ line( { type: "sources", sources: [] } ), line( { type: "text", text: reply } ), line( { type: "done", gated: true } ) ].join( "" ), {
 				headers: { "Content-Type": "application/x-ndjson; charset=utf-8" }
 			} );
 		}
 
+		const ctx = {
+			db,
+			rateLimits,
+			log,
+			ipHash,
+			sessionId,
+			origin: new URL( request.url ).origin,
+			hits: relevant,
+			continued: paused, // the confirm node already said something this turn
+			turn,
+			expiresAt: new Date( Date.now() + settings.logDays * DAY_MS )
+		};
+		const run = input => graph.stream( input, { ...thread, context: ctx, streamMode: "custom", durability: "exit" } );
+
 		const encoder = new TextEncoder();
 		const output = new ReadableStream( {
 			async start( controller ) {
 				const send = event => controller.enqueue( encoder.encode( line( event ) ) );
-				let answer = "";
+				let gated = false;
 				try {
 					send( { type: "sources", sources: sourcesOf( relevant ) } );
-					const stream = anthropic.messages.stream( {
-						model: settings.model,
-						max_tokens: settings.maxTokens,
-						output_config: { effort: settings.effort },
-						system,
-						messages: [ ...recent, { role: "user", content: userMessage( question, relevant ) } ]
-					} );
-					for await ( const event of stream ) {
-						if ( event.type === "content_block_delta" && event.delta.type === "text_delta" ) {
-							answer += event.delta.text;
-							send( { type: "text", text: event.delta.text } );
-						}
+					if ( paused ) {
+						for await ( const event of await run( new Command( { resume: question } ) ) ) send( event );
 					}
-					const message = await stream.finalMessage();
-					if ( message.stop_reason === "refusal" ) {
-						// Haiku 5.5 has no server-side fallback; say something rather than nothing
-						const note = "Sorry, I can't help with that one.";
-						send( { type: "text", text: answer ? `\n\n${ note }` : note } );
-						answer += answer ? `\n\n${ note }` : note;
+					if ( answerToo && reason ) {
+						for await ( const event of await run( { question } ) ) send( event );
+					} else if ( answerToo ) {
+						gated = true;
+						send( { type: "text", text: `\n\n${ offTopicReply( site, toolsets ) }` } ); // after "I didn't send that message"
 					}
-					send( { type: "done", gated: false } );
-
-					if ( sessionId ) {
-						await conversations.updateOne(
-							{ _id: sessionId },
-							{
-								$push: { turns: { $each: [ { role: "user", content: question }, { role: "assistant", content: answer } ], $slice: -settings.historyTurns * 2 } },
-								$set: { updatedAt: new Date(), expiresAt: new Date( Date.now() + DAY_MS ) }
-							},
-							{ upsert: true }
-						);
-					}
-					await record( { gated: false, stopReason: message.stop_reason, usage: message.usage, sources: relevant.map( r => r._id ) } );
+					send( { type: "done", gated } );
+					await record( { gated, reason, tools: turn.tools, stopReason: turn.stopReason, usage: turn.usage, sources: relevant.map( r => r._id ) } );
 				} catch ( err ) {
 					log.error( `ask failed: ${ err?.message ?? err }` );
 					send( { type: "error", message: "Something went wrong answering that. Please try again." } );
-					await record( { gated: false, error: String( err?.message ?? err ) } ).catch( () => {} );
+					await record( { gated, reason, tools: turn.tools, error: String( err?.message ?? err ) } ).catch( () => {} );
 				} finally {
 					controller.close();
 				}

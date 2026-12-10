@@ -150,8 +150,15 @@
 .agent-msg p,
 .agent-msg ul,
 .agent-msg ol,
-.agent-msg pre {
+.agent-msg pre,
+.agent-msg blockquote {
 	margin: 0 0 0.6em;
+}
+
+/* A quote, like a message draft before it's sent */
+.agent-msg blockquote {
+	padding-left: 0.75em;
+	border-left: 3px solid var(--agent-action);
 }
 
 .agent-msg ul,

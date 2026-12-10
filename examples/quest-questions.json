@@ -1,0 +1,9 @@
+[
+	{ "question": "How many illustrated dad jokes are in The Illustrated Book of Dad Jokes?", "choices": [ "101", "250", "365", "1,000" ], "answer": 1 },
+	{ "question": "How many illustrated dad jokes did David draw in 2021?", "choices": [ "52", "100", "250", "365" ], "answer": 3 },
+	{ "question": "How soon is a hand-drawn avatar usually ready?", "choices": [ "Within 48 hours", "Within 2 weeks", "Within a month", "Whenever the coffee kicks in" ], "answer": 0 },
+	{ "question": "How much does a black-and-white avatar start at?", "choices": [ "$10", "$30", "$60", "$100" ], "answer": 1 },
+	{ "question": "How many chapters of Developer Relations Activity Patterns did David illustrate?", "choices": [ "12", "21", "39", "Just the cover" ], "answer": 2 },
+	{ "question": "About how many live avatars does David draw at each WordCamp?", "choices": [ "15", "50", "150", "1,500" ], "answer": 2 },
+	{ "question": "Lars Klint's book Automate Everything, Notice Nothing, which David illustrated, tells the story of six years of automating what?", "choices": [ "A farm in rural Victoria", "A smart home in Seattle", "A craft brewery", "A data center" ], "answer": 0 }
+]

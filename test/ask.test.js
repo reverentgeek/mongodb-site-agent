@@ -1,27 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createAskHandler } from "../src/ask.js";
+import { MemorySaver } from "@langchain/langgraph";
+import { createAskHandler as createHandler } from "../src/ask.js";
 import { hashIp, readBody, verifyTurnstile } from "../src/guards.js";
 import { buildContext, sourcesOf } from "../src/prompt.js";
 import { createApiReranker, RERANK_URL, rerankUrl, search, searchPipeline } from "../src/search.js";
 
 const SESSION = "123e4567-e89b-42d3-a456-426614174000";
 const site = { siteName: "Example", siteUrl: "https://x.dev", owner: "Pat" };
+// Conversations are saved in memory in the tests, not in MongoDB
+const createAskHandler = options => createHandler( { checkpointer: new MemorySaver(), ...options } );
 
 /** A tiny in-memory stand-in for the collections the handler uses. */
 function fakeDb( { hits = [] } = {} ) {
-	const data = { conversations: new Map(), questions: [], rate_limits: new Map(), pipelines: [] };
+	const data = { questions: [], rate_limits: new Map(), pipelines: [], inserts: {} };
 	const collections = {
 		chunks: { aggregate: pipeline => ( data.pipelines.push( pipeline ), { toArray: async () => hits } ) },
-		conversations: {
-			findOne: async ( { _id } ) => data.conversations.get( _id ) ?? null,
-			updateOne: async ( { _id }, update ) => {
-				const doc = data.conversations.get( _id ) ?? { _id, turns: [] };
-				const { $each, $slice } = update.$push.turns;
-				doc.turns = [ ...doc.turns, ...$each ].slice( $slice );
-				data.conversations.set( _id, doc );
-			}
-		},
 		questions: { insertOne: async doc => data.questions.push( doc ) },
 		rate_limits: {
 			findOneAndUpdate: async ( { _id } ) => {
@@ -32,7 +26,12 @@ function fakeDb( { hits = [] } = {} ) {
 			}
 		}
 	};
-	return { db: { collection: name => collections[name] }, data };
+	// Anything else (messages, rewards) just records what's written
+	const other = name => ( {
+		insertOne: async doc => ( ( data.inserts[name] ??= [] ).push( doc ), { insertedId: data.inserts[name].length } ),
+		updateOne: async ( { _id }, { $set } ) => Object.assign( data.inserts[name][_id - 1], $set )
+	} );
+	return { db: { collection: name => collections[name] ?? other( name ) }, data };
 }
 
 /** A stand-in for the Anthropic client: streams the given text in two pieces. */

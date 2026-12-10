@@ -1,14 +1,16 @@
 // Creates the `chunks` collection and its two search indexes: `chunks_auto`, the vector
 // index with automated embedding (atlas/index.json), and `chunks_text`, the full-text index
-// for hybrid search (atlas/text-index.json). Also TTL indexes that expire old
-// conversations, logged questions and rate-limit counters (each document carries its own
-// `expiresAt`). Then waits until both search indexes can be queried. Safe to run again: it
+// for hybrid search (atlas/text-index.json). Also TTL indexes that expire logged
+// questions, rate-limit counters, messages and quest rewards (each document carries its own
+// `expiresAt`), and the LangGraph checkpointer's indexes, which expire saved conversations
+// a day after their last message. Then waits until both search indexes can be queried. Safe to run again: it
 // creates only what's missing and never changes or drops an existing collection or index.
 //
 //   node --env-file=.env scripts/create-index.js
 
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
 import { MongoClient } from "mongodb";
 
 if ( !process.env.MONGODB_URI ) throw new Error( "MONGODB_URI isn't set." );
@@ -29,10 +31,15 @@ try {
 	const chunks = db.collection( "chunks" );
 
 	// createIndex does nothing when the same index already exists
-	for ( const name of [ "conversations", "questions", "rate_limits" ] ) {
+	for ( const name of [ "questions", "rate_limits", "messages", "rewards" ] ) {
 		await db.collection( name ).createIndex( { expiresAt: 1 }, { name: "expiresAt_ttl", expireAfterSeconds: 0 } );
 		console.log( `TTL index on ${ name }.expiresAt is in place` );
 	}
+
+	// The same checkpointer settings as createAskHandler()'s default
+	const errors = await new MongoDBSaver( { client: mongo, dbName: db.databaseName, ttl: 24 * 60 * 60 } ).setup();
+	if ( errors.length ) throw errors[0];
+	console.log( "checkpoint indexes (with a one-day TTL) are in place" );
 
 	for ( const { name, type, definition } of SEARCH_INDEXES ) {
 		const [ existing ] = await chunks.listSearchIndexes( name ).toArray();

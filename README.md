@@ -1,6 +1,6 @@
 # mongodb-site-agent
 
-An open-source Q&A agent for a personal or company website. Visitors ask questions about the site and its GitHub projects, and get short answers with links to the sources.
+An open-source agent for a personal or company website. Visitors ask questions about the site and its GitHub projects, and get short answers with links to the sources. With its optional tools, the agent can also send the site's owner a message, or run an "avatar quest" that unlocks a discount code for visitors who answer questions about the site.
 
 ## How it works
 
@@ -8,11 +8,13 @@ An open-source Q&A agent for a personal or company website. Visitors ask questio
 - **Ingestion** reads the site through its [`llms.txt`](https://llmstxt.org/) and a GitHub account through the GitHub API. It splits everything into chunks and writes the ones that changed to a `chunks` collection.
 - **The ask function** is a web-standard `(Request) => Response` handler, ready for a Netlify Function. It finds candidates with `$vectorSearch`, or with hybrid search (`$rankFusion` of `$vectorSearch` and full-text `$search`) so names the embedding model doesn't know still match, reranks the candidates with Atlas native reranking (`$rerank`) or, on a free cluster, the Atlas Rerank API, skips the LLM when nothing on the site matches well enough, and has Claude Haiku 5.5 answer from the matching chunks, streamed.
 
+- **LangGraph.js** runs the agent as a small graph. A MongoDB checkpointer saves each conversation (its recent turns, a quest's progress, a message waiting for "yes") between requests, and `interrupt()` pauses the graph until the visitor confirms a message.
 - **The chat widget** is a panel in plain browser JavaScript that streams the answers, with their sources, into speech bubbles.
 
 ```text
 site llms.txt + GitHub API -> ingest.js -> MongoDB `chunks` (Atlas embeds `text`)
-question -> /api/ask -> guards -> $vectorSearch (+ $search) -> rerank -> score gate -> Claude -> answer + source links
+question -> /api/ask -> guards -> $vectorSearch (+ $search) -> rerank -> score gate -> Claude (+ tools) -> answer + source links
+"yes" to a message draft -> /api/ask -> resume the paused graph -> send (no search, no LLM call)
 ```
 
 ## Status
@@ -26,11 +28,12 @@ Work in progress. Done so far:
 - [x] A first tuning run of the cutoff with and without reranking (`scripts/tune.js`)
 - [x] Hybrid search (`$rankFusion` of vector and full-text search) and a keyword eval (`scripts/eval-keywords.js`)
 - [x] The chat widget (`widget/`)
+- [x] Memory with LangGraph.js and a MongoDB checkpointer, and two tools: the avatar quest and sending a message (`src/agent.js`, `src/tools.js`)
 - [ ] Tuning with real logged questions
 
 ## Setup
 
-You need Node.js 24 or newer and a MongoDB Atlas cluster. The quickest way to get a cluster is below. Automated embedding works on every tier, including the free M0, but M0 without a payment method allows only 3 vector queries a minute, and a dedicated cluster (M10 and up) needs storage auto-scaling turned on, or creating the index fails. Use a database of its own (for example `site-agent`): the agent creates `chunks`, `conversations`, `questions` and `rate_limits` collections there. Native reranking (the `$rerank` stage) needs MongoDB 9.0 or later, with Native Reranking turned on in Project Settings, and `rerank-3` needs a dedicated cluster. Free clusters run MongoDB 8.0, so on one, rerank through the Atlas Rerank API instead: create a model API key in Atlas, set it as `RERANK_API_KEY` and the endpoint listed with it as `RERANK_API_ENDPOINT`, and pass `createApiReranker()` to the handler (the Netlify example does this when the variable is set). The API serves the same models, `rerank-3` included, with nearly the same scores.
+You need Node.js 24 or newer and a MongoDB Atlas cluster. The quickest way to get a cluster is below. Automated embedding works on every tier, including the free M0, but M0 without a payment method allows only 3 vector queries a minute, and a dedicated cluster (M10 and up) needs storage auto-scaling turned on, or creating the index fails. Use a database of its own (for example `site-agent`): the agent creates `chunks`, `questions` and `rate_limits` collections there, `checkpoints` and `checkpoint_writes` for conversations, and `messages` and `rewards` if you turn on the tools. Native reranking (the `$rerank` stage) needs MongoDB 9.0 or later, with Native Reranking turned on in Project Settings, and `rerank-3` needs a dedicated cluster. Free clusters run MongoDB 8.0, so on one, rerank through the Atlas Rerank API instead: create a model API key in Atlas, set it as `RERANK_API_KEY` and the endpoint listed with it as `RERANK_API_ENDPOINT`, and pass `createApiReranker()` to the handler (the Netlify example does this when the variable is set). The API serves the same models, `rerank-3` included, with nearly the same scores.
 
 ### Quick start with an Ephemeral cluster
 
@@ -142,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.3.0
+pnpm add github:reverentgeek/mongodb-site-agent#v0.4.0
 ```
 
 ```js
@@ -154,11 +157,11 @@ The package is the handler and search code in `src/` and the chat widget in `wid
 For each `POST { question, sessionId, token }` it:
 
 1. Checks the kill switch, the input (up to 500 characters), the Cloudflare Turnstile token (when `TURNSTILE_SECRET` is set) and a daily limit per salted IP hash.
-2. Loads the conversation's last few turns, so follow-ups like "How do I run it?" work. The search uses the previous question too.
+2. Loads the conversation from the LangGraph checkpointer, so follow-ups like "How do I run it?" work. The search uses the previous question too. If the conversation is paused waiting for a "yes" or "no" to a message draft, a "yes" or "no" resumes it and nothing else happens.
 3. Finds 20 candidates with `$vectorSearch`, or with hybrid search when `searchOptions.textIndex` is set, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
-4. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call.
-5. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`).
-6. Logs the question, top score, timing and token usage to `questions`. Conversations, logs and rate-limit counters expire through TTL indexes (`pnpm run create-index` creates them).
+4. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call. With tools on, two exceptions: a quest answer ("B" matches no page), and a question that clears the same cutoff against the tools' descriptions ("Do you have a coupon code?").
+5. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`). Claude can call the tools along the way.
+6. Logs the question, top score, timing, token usage and any tools called to `questions`. Conversations expire a day after their last message, and logs, messages, rewards and rate-limit counters after 90 days, through TTL indexes (`pnpm run create-index` creates them).
 
 Try it without Netlify (Turnstile is skipped):
 
@@ -194,6 +197,47 @@ It adds about 30 to 75 ms a question. A keyword weight of 0.5 was no better than
 ```sh
 pnpm run eval -- --api            # vector search
 pnpm run eval -- --api --hybrid   # hybrid search
+```
+
+## Tools: the avatar quest and messages
+
+Both tools are off unless you pass them. The rule for both: **code decides, never the model.** Claude chooses when to call a tool. The tool reads the visitor's own words, checks the saved state and the limits, and writes the parts that must be exact (the questions, the result, the code, the draft) straight to the visitor. When a tool has shown everything, the turn ends without another model call. A visitor who talks Claude into calling a tool still has to answer the question right, or type "yes" themselves.
+
+```js
+import { createAskHandler, netlifyFormDelivery } from "mongodb-site-agent";
+
+createAskHandler( {
+	/* ... */
+	tools: {
+		quest: {
+			questions: [ { question: "How soon is an avatar usually ready?", choices: [ "48 hours", "2 weeks" ], answer: 0 }, /* ... */ ],
+			code: process.env.AVATAR_QUEST_CODE, // keep the code out of your repo
+			reward: "50% off a hand-drawn avatar",
+			howToUse: "Enter it at checkout on the [avatars page](https://example.com/avatars/)."
+		},
+		message: { deliver: netlifyFormDelivery( { path: "/contact/thanks/" } ) }
+	}
+} );
+```
+
+**The avatar quest** asks 3 multiple-choice questions, picked at random from yours, and all 3 right shows the code. The answers never go to the model, and the grader reads the visitor's reply, not anything the model passes. A reply that doesn't pick one choice doesn't count. A wrong answer ends the quest. A visitor can start 3 quests a day (by hashed IP, so a new session doesn't reset it), and a quest ends after 8 messages. The code is one you create in your store (with a usage limit and an end date), so a shared code costs only what you allow.
+
+**Messages** are drafted by Claude in the visitor's words, shown to the visitor exactly as they'll be sent, and sent only when the visitor replies "yes". The graph pauses with LangGraph's `interrupt()` between the two requests. Anything other than yes or no cancels the draft and is answered as a new question. Each message is saved to the `messages` collection before `deliver` is called, so a failed delivery loses nothing. A visitor can draft 3 messages a day.
+
+**Netlify Forms delivery.** `netlifyFormDelivery()` posts the message to a Netlify Form, which emails it to you, with the visitor's email (if they gave one) as the Reply-To. Netlify only accepts forms it found in your built HTML, so add a hidden one to a static page and pass that page's path (and leave out `siteUrl`, so a deploy preview posts to its own site):
+
+```html
+<form name="agent-message" data-netlify="true" netlify-honeypot="bot-field" hidden>
+  <input name="message"><input name="email"><input name="session"><input name="bot-field">
+</form>
+```
+
+Turn on form detection in Netlify (Forms, then Enable form detection) and set up a notification email. Netlify's docs show browser posts to any path on the site; a post from a function isn't documented, so send a test message after you deploy, and check Netlify's spam list if it doesn't show up. Forms are unlimited on Netlify's credit-based plans; on a legacy Free or Starter plan, a site gets 100 submissions a month across all its forms. Any other delivery works the same way: `deliver` is just `async ( { message, replyTo, sessionId, origin } ) => {}`.
+
+Try the tools from the command line with `--tools` (questions from `examples/quest-questions.json`, messages saved but not delivered):
+
+```sh
+node --env-file=.env scripts/ask.js --tools --hybrid --session <uuid> "Can I play the avatar quest?"
 ```
 
 ## The chat widget

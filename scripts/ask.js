@@ -4,11 +4,16 @@
 //   node --env-file=.env scripts/ask.js "What is inkleaf?"
 //   node --env-file=.env scripts/ask.js --session <uuid> "How do I run it?"
 //   node --env-file=.env scripts/ask.js --hybrid "Has David spoken at GDevCon?"
+//   node --env-file=.env scripts/ask.js --tools --session <uuid> "Any deals on avatars?"
+//
+// --tools turns on the avatar quest (questions from examples/quest-questions.json, the code
+// from QUEST_CODE or "TEST-CODE") and messages (saved to the messages collection, not delivered).
 //
 // With RERANK_API_KEY set, it reranks through the Atlas Rerank API (as on a free cluster);
 // --hybrid adds full-text candidates from the chunks_text index.
 
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
 import { MongoClient } from "mongodb";
@@ -16,10 +21,10 @@ import { createApiReranker, createAskHandler } from "../src/index.js";
 
 const { values: args, positionals } = parseArgs( {
 	allowPositionals: true,
-	options: { session: { type: "string" }, raw: { type: "boolean", default: false }, hybrid: { type: "boolean", default: false } }
+	options: { session: { type: "string" }, raw: { type: "boolean", default: false }, hybrid: { type: "boolean", default: false }, tools: { type: "boolean", default: false } }
 } );
 const question = positionals.join( " " );
-if ( !question ) throw new Error( "Usage: node --env-file=.env scripts/ask.js [--session <uuid>] [--hybrid] [--raw] \"question\"" );
+if ( !question ) throw new Error( "Usage: node --env-file=.env scripts/ask.js [--session <uuid>] [--hybrid] [--tools] [--raw] \"question\"" );
 const sessionId = args.session ?? randomUUID();
 
 const mongo = new MongoClient( process.env.MONGODB_URI );
@@ -30,7 +35,18 @@ try {
 		site: { siteName: process.env.SITE_NAME ?? "ReverentGeek", siteUrl: process.env.SITE_URL, owner: process.env.SITE_OWNER ?? "David Neal" },
 		ipSalt: "local",
 		reranker: process.env.RERANK_API_KEY ? createApiReranker( { apiKey: process.env.RERANK_API_KEY, endpoint: process.env.RERANK_API_ENDPOINT } ) : undefined,
-		searchOptions: args.hybrid ? { textIndex: "chunks_text" } : {}
+		searchOptions: args.hybrid ? { textIndex: "chunks_text" } : {},
+		tools: args.tools
+			? {
+				quest: {
+					questions: JSON.parse( await readFile( new URL( "../examples/quest-questions.json", import.meta.url ), "utf8" ) ),
+					code: process.env.QUEST_CODE ?? "TEST-CODE",
+					reward: "50% off a hand-drawn avatar",
+					howToUse: "Enter it at checkout when you order on the avatars page."
+				},
+				message: {}
+			}
+			: {}
 	} );
 	const response = await handler(
 		new Request( "http://localhost/api/ask", { method: "POST", body: JSON.stringify( { question, sessionId } ) } ),
