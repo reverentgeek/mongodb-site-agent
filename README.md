@@ -2,8 +2,6 @@
 
 An open-source Q&A agent for a personal or company website. Visitors ask questions about the site and its GitHub projects, and get short answers with links to the sources.
 
-(The name is a placeholder.)
-
 ## How it works
 
 - **MongoDB Atlas automated embedding** turns the stored text and each question into vectors with a Voyage model that MongoDB hosts. There's no embedding code and no Voyage API key.
@@ -32,7 +30,27 @@ Work in progress. Done so far:
 
 ## Setup
 
-You need Node.js 24 or newer and a MongoDB Atlas cluster. Automated embedding works on every tier, including the free M0, but M0 without a payment method allows only 3 vector queries a minute, and a dedicated cluster (M10 and up) needs storage auto-scaling turned on, or creating the index fails. Use a database of its own (for example `site-agent`): the agent creates `chunks`, `conversations`, `questions` and `rate_limits` collections there. Native reranking (the `$rerank` stage) needs MongoDB 9.0 or later, with Native Reranking turned on in Project Settings, and `rerank-3` needs a dedicated cluster. Free clusters run MongoDB 8.0, so on one, rerank through the Atlas Rerank API instead: create a model API key in Atlas, set it as `RERANK_API_KEY` and the endpoint listed with it as `RERANK_API_ENDPOINT`, and pass `createApiReranker()` to the handler (the Netlify example does this when the variable is set). The API serves the same models, `rerank-3` included, with the same scores.
+You need Node.js 24 or newer and a MongoDB Atlas cluster. The quickest way to get a cluster is below. Automated embedding works on every tier, including the free M0, but M0 without a payment method allows only 3 vector queries a minute, and a dedicated cluster (M10 and up) needs storage auto-scaling turned on, or creating the index fails. Use a database of its own (for example `site-agent`): the agent creates `chunks`, `conversations`, `questions` and `rate_limits` collections there. Native reranking (the `$rerank` stage) needs MongoDB 9.0 or later, with Native Reranking turned on in Project Settings, and `rerank-3` needs a dedicated cluster. Free clusters run MongoDB 8.0, so on one, rerank through the Atlas Rerank API instead: create a model API key in Atlas, set it as `RERANK_API_KEY` and the endpoint listed with it as `RERANK_API_ENDPOINT`, and pass `createApiReranker()` to the handler (the Netlify example does this when the variable is set). The API serves the same models, `rerank-3` included, with nearly the same scores.
+
+### Quick start with an Ephemeral cluster
+
+An Atlas Ephemeral cluster is a free M0 cluster you create with one request, with no Atlas account (Public Preview; see [MongoDB's docs](https://www.mongodb.com/docs/atlas/tutorial/create-ephemeral-cluster/)):
+
+```sh
+curl -sS -X POST 'https://cloud.mongodb.com/api/atlas/v2/unauth/ephemeralClusters:create' \
+  -H 'Accept: application/vnd.atlas.preview+json' \
+  -H 'Content-Type: application/json' \
+  -d '{"clusterName": "SiteAgent"}'
+```
+
+Save two values from the response right away: `connectionString` (your `MONGODB_URI`; this is the only time Atlas shows its password) and `claimUrl`. The cluster runs MongoDB 8.0, accepts connections from any IP address, and is paused after 48 hours and deleted after 7 days unless you claim it. Check its status until it says `ACTIVE`:
+
+```sh
+curl -sS 'https://cloud.mongodb.com/api/atlas/v2/unauth/ephemeralClusters/<clusterId>' \
+  -H 'Accept: application/vnd.atlas.preview+json'
+```
+
+Then install, create the indexes, and ingest (below). Before the 48 hours are up, open the `claimUrl` in a browser and sign in to Atlas to keep the cluster. Claiming puts it in a new project of its own. Then add a payment method to the organization (without one, vector queries are limited to 3 a minute), create a model API key for the Rerank API, and create a database user with `readWrite` on the agent's database only for the deployed function.
 
 ```sh
 pnpm install
