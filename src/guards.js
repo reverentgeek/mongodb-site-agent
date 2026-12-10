@@ -48,3 +48,9 @@ export async function overDailyLimit( rateLimits, ipHash, { limit, now = new Dat
 	);
 	return ( doc?.count ?? 1 ) > limit;
 }
+
+/** Whether a daily count has reached its limit, without adding to it. */
+export async function atDailyLimit( rateLimits, key, { limit, now = new Date() } ) {
+	const doc = await rateLimits.findOne( { _id: `${ key }:${ now.toISOString().slice( 0, 10 ) }` } );
+	return ( doc?.count ?? 0 ) >= limit;
+}

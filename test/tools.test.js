@@ -18,6 +18,7 @@ function fakeDb( { score = 0.9 } = {} ) {
 		chunks: { aggregate: () => ( { toArray: async () => hits } ) },
 		questions: { insertOne: async doc => data.questions.push( doc ) },
 		rate_limits: {
+			findOne: async ( { _id } ) => data.rate_limits.get( _id ) ?? null,
 			findOneAndUpdate: async ( { _id } ) => {
 				const doc = data.rate_limits.get( _id ) ?? { _id, count: 0 };
 				doc.count++;
@@ -226,14 +227,17 @@ describe( "sending a message", () => {
 		assert.deepEqual( anthropic.calls.map( c => c.tool_choice?.type ), [ undefined, undefined, undefined, "none" ] );
 	} );
 
-	it( "limits drafts per visitor per day", async () => {
-		const { db } = fakeDb();
-		const anthropic = scriptedAnthropic( [ { tool: draft }, { tool: draft }, {} ] );
+	it( "limits messages sent per visitor per day, not drafts", async () => {
+		const { db, data } = fakeDb();
+		const anthropic = scriptedAnthropic( [ { tool: draft }, { tool: draft }, { tool: draft }, {} ] );
 		const ask = agent( { anthropic, db, tools: { message: { perDay: 1 } } } );
 		await say( ask, "Message Pat" );
-		await say( ask, "no" );
+		await say( ask, "no" ); // cancelled: doesn't count
 		await say( ask, "Message Pat again" );
-		assert.match( anthropic.calls[2].messages.at( -1 ).content[0].content, /as many messages as they can today/ );
+		assert.equal( ( await say( ask, "yes" ) ).text, "Sent! Pat will see it soon." );
+		await say( ask, "One more message" );
+		assert.match( anthropic.calls[3].messages.at( -1 ).content[0].content, /as many messages as they can today/ );
+		assert.equal( data.inserts.messages.length, 1 );
 	} );
 
 	it( "posts to a Netlify Form", async () => {

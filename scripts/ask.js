@@ -64,9 +64,9 @@ try {
 				const event = JSON.parse( buffer.slice( 0, newline ) );
 				buffer = buffer.slice( newline + 1 );
 				if ( args.raw ) console.log( event );
-				else if ( event.type === "sources" ) console.log( `Sources: ${ event.sources.map( s => s.url ).join( ", " ) || "(none)" }\n` );
+				else if ( event.type === "sources" ) console.log( `\n\nSources: ${ event.sources.map( s => s.url ).join( ", " ) || "(none)" }` );
 				else if ( event.type === "text" ) process.stdout.write( event.text );
-				else if ( event.type === "done" ) console.log( `\n\n[done${ event.gated ? ", gated: no LLM call" : "" }] session ${ sessionId }` );
+				else if ( event.type === "done" ) console.log( `[done${ event.gated ? ", gated: no LLM call" : "" }] session ${ sessionId }` );
 				else if ( event.type === "error" ) console.log( `\n[error] ${ event.message }` );
 			}
 		}

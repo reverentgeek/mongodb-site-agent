@@ -4,8 +4,8 @@
 // Errors found before any work (bad input, rate limits) are JSON with a 4xx or 5xx
 // status. Everything else is a stream of newline-delimited JSON events:
 //
-//   { "type": "sources", "sources": [ { "url", "title" } ] }
 //   { "type": "text", "text": "..." }          (many; append them in order)
+//   { "type": "sources", "sources": [ { "url", "title" } ] }   (the pages the answer links to)
 //   { "type": "done", "gated": false }
 //   { "type": "error", "message": "..." }      (instead of "done")
 
@@ -112,8 +112,9 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		if ( answerToo ) {
 			// A follow-up ("how do I run it?") means little alone, so search with the last question too
 			const lastQuestion = state.turns?.findLast( t => t.role === "user" )?.content;
+			const query = lastQuestion ? `${ lastQuestion }\n${ question }` : question;
 			try {
-				hits = await search( chunks, lastQuestion ? `${ lastQuestion }\n${ question }` : question, searchSettings );
+				hits = await search( chunks, query, searchSettings );
 			} catch ( err ) {
 				log.error( `search failed: ${ err?.message ?? err }` ); // a string: some log viewers drop Error objects
 				return json( 503, { error: "The assistant can't search the site right now. Try again in a moment." } );
@@ -124,7 +125,8 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			else if ( state.quest?.status === "active" && tools.quest ) reason = "quest"; // "B" matches no page
 			else if ( toolBlurbs.length && reranker ) {
 				// The same cutoff, scored against what the tools do, so an off-topic question still costs no LLM call
-				const scores = await reranker( question, toolBlurbs ).catch( () => [] );
+				// With the last question too, so "Just testing, thanks!" after "Send David a message" counts
+				const scores = await reranker( query, toolBlurbs ).catch( () => [] );
 				if ( Math.max( 0, ...scores ) >= settings.minScore ) reason = "tools";
 			}
 		}
@@ -170,10 +172,13 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		const encoder = new TextEncoder();
 		const output = new ReadableStream( {
 			async start( controller ) {
-				const send = event => controller.enqueue( encoder.encode( line( event ) ) );
+				let answer = "";
+				const send = ( event ) => {
+					if ( event.type === "text" ) answer += event.text;
+					controller.enqueue( encoder.encode( line( event ) ) );
+				};
 				let gated = false;
 				try {
-					send( { type: "sources", sources: sourcesOf( relevant ) } );
 					if ( paused ) {
 						for await ( const event of await run( new Command( { resume: question } ) ) ) send( event );
 					}
@@ -183,6 +188,8 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 						gated = true;
 						send( { type: "text", text: `\n\n${ offTopicReply( site, toolsets ) }` } ); // after "I didn't send that message"
 					}
+					// Only the pages the answer links to: a quest question or a message draft lists none
+					send( { type: "sources", sources: sourcesOf( relevant ).filter( s => answer.includes( s.url ) ) } );
 					send( { type: "done", gated } );
 					await record( { gated, reason, tools: turn.tools, stopReason: turn.stopReason, usage: turn.usage, sources: relevant.map( r => r._id ) } );
 				} catch ( err ) {

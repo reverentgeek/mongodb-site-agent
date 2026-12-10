@@ -18,6 +18,7 @@ function fakeDb( { hits = [] } = {} ) {
 		chunks: { aggregate: pipeline => ( data.pipelines.push( pipeline ), { toArray: async () => hits } ) },
 		questions: { insertOne: async doc => data.questions.push( doc ) },
 		rate_limits: {
+			findOne: async ( { _id } ) => data.rate_limits.get( _id ) ?? null,
 			findOneAndUpdate: async ( { _id } ) => {
 				const doc = data.rate_limits.get( _id ) ?? { _id, count: 0 };
 				doc.count++;
@@ -207,12 +208,13 @@ describe( "ask handler", () => {
 
 	it( "streams an answer from the relevant chunks and remembers the conversation", async () => {
 		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ), hit( "https://x.dev/b/", 0.4 ) ] } );
-		const anthropic = fakeAnthropic( "It's a post about things." );
+		const anthropic = fakeAnthropic( "It's [a post](https://x.dev/a/) about things." );
 		const ask = createAskHandler( { db, anthropic, site } );
 
 		const out = await events( await ask( post( { question: "What's post A?", sessionId: SESSION } ) ) );
-		assert.deepEqual( out[0], { type: "sources", sources: [ { url: "https://x.dev/a/", title: "A post" } ] } );
-		assert.equal( out.filter( e => e.type === "text" ).map( e => e.text ).join( "" ), "It's a post about things." );
+		assert.equal( out.filter( e => e.type === "text" ).map( e => e.text ).join( "" ), "It's [a post](https://x.dev/a/) about things." );
+		// Sources come last, and only the pages the answer links to
+		assert.deepEqual( out.at( -2 ), { type: "sources", sources: [ { url: "https://x.dev/a/", title: "A post" } ] } );
 		assert.deepEqual( out.at( -1 ), { type: "done", gated: false } );
 
 		const params = anthropic.calls[0];
@@ -225,9 +227,16 @@ describe( "ask handler", () => {
 		await events( await ask( post( { question: "Who wrote it?", sessionId: SESSION } ) ) );
 		assert.deepEqual( anthropic.calls[1].messages.slice( 0, 2 ), [
 			{ role: "user", content: "What's post A?" },
-			{ role: "assistant", content: "It's a post about things." }
+			{ role: "assistant", content: "It's [a post](https://x.dev/a/) about things." }
 		] );
 		assert.equal( data.pipelines[1][0].$vectorSearch.query.text, "What's post A?\nWho wrote it?" );
+	} );
+
+	it( "lists no sources when the answer links to no page", async () => {
+		const { db } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ) ] } );
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "What would you like to say?" ), site } );
+		const out = await events( await ask( post( { question: "Send Pat a message" } ) ) );
+		assert.deepEqual( out.find( e => e.type === "sources" ).sources, [] );
 	} );
 
 	it( "passes search options through, for hybrid search", async () => {

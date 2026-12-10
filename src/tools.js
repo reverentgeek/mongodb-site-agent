@@ -8,7 +8,7 @@
 // so the turn ends there without another model call. So a visitor who talks the model into calling
 // a tool still has to answer the question right, or reply "yes" themselves.
 
-import { overDailyLimit } from "./guards.js";
+import { atDailyLimit, overDailyLimit } from "./guards.js";
 
 export const QUEST_DEFAULTS = {
 	length: 3, // questions per quest; all must be right
@@ -17,7 +17,7 @@ export const QUEST_DEFAULTS = {
 };
 
 export const MESSAGE_DEFAULTS = {
-	perDay: 3, // drafts a visitor (hashed IP) can start per UTC day
+	perDay: 3, // messages a visitor (hashed IP) can send per UTC day; cancelled drafts don't count
 	maxLength: 1000
 };
 
@@ -161,11 +161,11 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
 	return {
 		name: "message",
 		blurb: `Send ${ owner } a message: say what you'd like to tell ${ owner }, and the assistant sends it, with your email if you'd like a reply. Contact, get in touch, reach out.`,
-		prompt: `- Visitors can send ${ owner } a message. When they want to, use send_message with their own words (ask what they'd like to say first if they haven't said). Include an email address only if they gave one for a reply. The visitor sees the draft and replies yes or no; never say a message was sent.`,
+		prompt: `- Visitors can send ${ owner } a message. As soon as you know what they want to say, call send_message. If you asked what they'd like to say, their next reply is the message, however short or casual ("Just testing. Thanks!" is a message). Put an email address they include in reply_to, not in the message. Don't ask them to confirm or review it yourself, and never say a message was sent: send_message shows them the draft and asks yes or no.`,
 		definitions: [
 			{
 				name: "send_message",
-				description: `Drafts a message from the visitor to ${ owner }. The visitor sees the draft and must reply yes before it's sent.`,
+				description: `Drafts a message from the visitor to ${ owner } and shows it to them; they reply yes to send it or no to cancel. Call it as soon as you have their words. It sends nothing by itself.`,
 				input_schema: {
 					type: "object",
 					properties: {
@@ -183,7 +183,7 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
 			const replyTo = typeof input?.reply_to === "string" && EMAIL.test( input.reply_to.trim() ) ? input.reply_to.trim() : "";
 			if ( !message ) return { content: "The message is empty. Ask what they'd like to say.", isError: true };
 			if ( message.length > maxLength ) return { content: `The message is over ${ maxLength } characters. Ask them to shorten it.`, isError: true };
-			if ( await overDailyLimit( ctx.rateLimits, `message:${ ctx.ipHash }`, { limit: perDay } ) ) {
+			if ( await atDailyLimit( ctx.rateLimits, `message:${ ctx.ipHash }`, { limit: perDay } ) ) {
 				return { content: "The visitor has sent as many messages as they can today. Tell them to try again tomorrow." };
 			}
 			const quoted = message.split( "\n" ).map( l => `> ${ l }` ).join( "\n" );
@@ -197,6 +197,10 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
 
 		/** After the visitor replies "yes": save, then deliver. Returns what to tell the visitor. */
 		async send( draft, ctx ) {
+			// Counted when sent; the draft checked the limit, and this stops two drafts sent past it
+			if ( await overDailyLimit( ctx.rateLimits, `message:${ ctx.ipHash }`, { limit: perDay } ) ) {
+				return "Sorry, that's the limit for messages today, so I didn't send it. Try again tomorrow.";
+			}
 			const doc = { ...draft, sessionId: ctx.sessionId, ipHash: ctx.ipHash, createdAt: new Date(), expiresAt: ctx.expiresAt, delivered: false };
 			const { insertedId } = await ctx.db.collection( "messages" ).insertOne( doc );
 			if ( deliver ) {
