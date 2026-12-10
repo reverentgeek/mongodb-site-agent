@@ -78,6 +78,8 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 			} );
 			let started = false;
 			for await ( const event of stream ) {
+				// A tool call is starting: the widget can show its "working" drawing
+				if ( event.type === "content_block_start" && event.content_block?.type === "tool_use" ) config.writer( { type: "status", status: "working" } );
 				if ( event.type === "content_block_delta" && event.delta.type === "text_delta" ) {
 					let text = event.delta.text;
 					if ( !started && answer && !answer.endsWith( "\n\n" ) ) text = `\n\n${ text.trimStart() }`;
@@ -124,8 +126,10 @@ export function createAgentGraph( { anthropic, system, settings, toolsets = [], 
 		ctx.turn.tools.push( "confirm" );
 		const choice = confirmation( reply );
 		let text;
-		if ( choice === "yes" ) text = await messageTools.send( state.draft, ctx );
-		else if ( choice === "no" ) text = "Okay, I didn't send it.";
+		if ( choice === "yes" ) {
+			config.writer( { type: "status", status: "working" } );
+			text = await messageTools.send( state.draft, ctx );
+		} else if ( choice === "no" ) text = "Okay, I didn't send it.";
 		else text = "I didn't send that message. Ask again whenever you're ready.";
 		config.writer( { type: "text", text } );
 		return { draft: null, turns: [ { role: "user", content: String( reply ) }, { role: "assistant", content: text } ] };

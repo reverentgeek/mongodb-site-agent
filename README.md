@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.4.2
+pnpm add github:reverentgeek/mongodb-site-agent#v0.4.3
 ```
 
 ```js
@@ -269,7 +269,7 @@ launcher.addEventListener( "click", agent.toggle );
 | `greeting`, `suggestionsLabel`, `suggestions` | a short greeting, `"Try one of these, or ask your own:"`, none | The first message, and buttons that ask a question in one click. |
 | `note` | a reminder to check the links | Small print under the input. Say how long you keep questions here. |
 | `placeholder` | `"Ask a question"` | The input's placeholder. |
-| `art` | none | Your drawings as SVG markup: `ok`, `thinking`, `shrug`, `thinkingText`, and `thinkingDots`. With them, each answer gets a figure beside it, like a comic strip. Without them, the panel shows "Thinking…" and "…" instead. |
+| `art` | none | Your drawings as SVG markup: `ok`, `thinking`, `shrug`, `thinkingText`, and `thinkingDots`, plus `searching` (shown until the response starts, while the site is searched) and `working` (while a tool runs, from the server's `status` event) if you have them. With them, each answer gets a figure beside it, like a comic strip. Without them, the panel shows "Thinking…" and "…" instead. |
 | `errors` | English messages | Replacements for the error messages, keyed by HTTP status (`404`, `429`), `failed`, or `verify`. |
 | `storageKey`, `maxLength`, `container` | `"site-agent"`, `500`, `document.body` | Where the conversation is saved, the longest question, and where the panel goes. |
 

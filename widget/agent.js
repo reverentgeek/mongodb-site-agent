@@ -13,7 +13,9 @@
 //
 // Drawings are optional. Pass SVG markup (your own, trusted) in `art`, and each answer
 // gets a figure beside it, like a comic strip: `ok` with answers, `thinking` while one is
-// on its way, `shrug` for questions it won't answer and for errors. `thinkingText` and
+// on its way, `shrug` for questions it won't answer and for errors. Two more, if you have
+// them: `searching` while the site is searched (until the response starts), and `working`
+// while a tool runs (the server's "status" event). `thinkingText` and
 // `thinkingDots` replace the plain "Thinking" and "…" indicators. SVGs drawn with
 // currentColor inherit the panel's ink color, and elements with the classes agent-dot-1,
 // agent-dot-2 and agent-dot-3 pulse.
@@ -248,7 +250,11 @@ export function createSiteAgent( options = {} ) {
 		state.messages.push( { role: "user", text: question } );
 		const asked = messageNode( state.messages.at( -1 ) );
 		const bubble = thinking();
-		const reply = turn( art.thinking || art.ok, bubble );
+		// Searching until the response starts (the server searches before it streams)
+		const reply = turn( art.searching || art.thinking || art.ok, bubble );
+		const pose = ( svg ) => {
+			if ( svg && reply.firstChild?.classList?.contains( "agent-figure" ) ) reply.firstChild.replaceWith( drawing( svg, "agent-figure" ) );
+		};
 		log.append( asked, reply );
 		// Follow the answer as it grows, but never past the question: a long answer is read
 		// from its start.
@@ -266,7 +272,7 @@ export function createSiteAgent( options = {} ) {
 				// The first words: from thinking to talking
 				bubble.className = "agent-msg agent-msg-bot";
 				bubble.removeAttribute( "aria-label" );
-				if ( art.ok && art.thinking ) reply.firstChild.replaceWith( drawing( art.ok, "agent-figure" ) );
+				pose( art.thinking || art.searching || art.working ? art.ok : null );
 			}
 			// The dots say more is coming, until the answer is done
 			bubble.replaceChildren( renderMarkdown( answer.text ), writing() );
@@ -284,6 +290,8 @@ export function createSiteAgent( options = {} ) {
 				throw new Error( errors[response.status] || body.error || errors.failed );
 			}
 
+			if ( bubble.classList.contains( "is-thinking" ) && art.searching ) pose( art.thinking || art.ok ); // found; now writing
+
 			const reader = response.body.getReader();
 			const decoder = new TextDecoder();
 			let buffer = "";
@@ -296,6 +304,7 @@ export function createSiteAgent( options = {} ) {
 					const event = JSON.parse( buffer.slice( 0, newline ) );
 					buffer = buffer.slice( newline + 1 );
 					if ( event.type === "sources" ) answer.sources = event.sources;
+					else if ( event.type === "status" && event.status === "working" ) pose( art.working ); // a tool is running
 					else if ( event.type === "text" ) {
 						answer.text += event.text;
 						if ( !pending ) {

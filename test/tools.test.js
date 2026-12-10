@@ -47,6 +47,7 @@ function scriptedAnthropic( script = [] ) {
 				if ( step.text ) content.push( { type: "text", text: step.text } );
 				if ( step.tool ) content.push( { type: "tool_use", id: `t${ calls.length }`, name: step.tool.name, input: step.tool.input ?? {} } );
 				const events = step.text ? [ { type: "content_block_delta", delta: { type: "text_delta", text: step.text } } ] : [];
+				if ( step.tool ) events.push( { type: "content_block_start", content_block: { type: "tool_use", name: step.tool.name } } );
 				return {
 					async* [Symbol.asyncIterator]() {
 						yield* events;
@@ -105,6 +106,8 @@ describe( "the avatar quest", () => {
 		const ask = agent( { anthropic, db, tools: { quest } } );
 
 		const first = await say( ask, "Any deals on avatars?" );
+		// Text, then "working" as the tool call starts, then the tool's question
+		assert.deepEqual( first.events.map( e => e.type ), [ "text", "status", "text", "sources", "done" ] );
 		assert.match( first.text, /^Let's play!\n\n\*\*Question 1 of 3:\*\* Question \w+\?\n\n- \*\*A\.\*\* Wrong\n- \*\*B\.\*\* Right/ );
 		assert.match( ( await say( ask, "B" ) ).text, /^Right!\n\n\*\*Question 2 of 3/ );
 		assert.doesNotMatch( JSON.stringify( anthropic.calls[1] ), /"answer"/ ); // the model never sees which choice is right

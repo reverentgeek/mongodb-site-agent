@@ -5,6 +5,7 @@
 // status. Everything else is a stream of newline-delimited JSON events:
 //
 //   { "type": "text", "text": "..." }          (many; append them in order)
+//   { "type": "status", "status": "working" }  (a tool is running; for a drawing, optional)
 //   { "type": "sources", "sources": [ { "url", "title" } ] }   (the pages the answer links to)
 //   { "type": "done", "gated": false }
 //   { "type": "error", "message": "..." }      (instead of "done")
