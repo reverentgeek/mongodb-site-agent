@@ -195,6 +195,50 @@ describe( "ask handler", () => {
 		assert.equal( ( await ask( post( { question: "Hi" } ), { ip: "2.2.2.2" } ) ).status, 200 );
 	} );
 
+	it( "tells the widget the daily limit is the daily limit, in its own words", async () => {
+		const { db } = fakeDb();
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site, options: { dailyLimit: 1 }, replies: { dailyLimit: "Nap time. Come back tomorrow?" } } );
+		await ask( post( { question: "Hi" } ), { ip: "1.1.1.1" } );
+		const response = await ask( post( { question: "Hi" } ), { ip: "1.1.1.1" } );
+		assert.equal( response.status, 429 );
+		assert.deepEqual( await response.json(), { error: "Nap time. Come back tomorrow?", code: "daily-limit" } );
+	} );
+
+	it( "answers small talk from code: no search and no LLM call", async () => {
+		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ) ] } );
+		const anthropic = fakeAnthropic( "should not be used" );
+		const jokes = [ { setup: "Why wouldn't the leopard play hide-and-seek?", punchline: "Because he was always spotted." } ];
+		const ask = createAskHandler( { db, anthropic, site, replies: { thanks: "Anytime!", jokes, jokeIntro: "From my book:" } } );
+		const hi = await events( await ask( post( { question: "Hi!" } ) ) );
+		assert.deepEqual( hi.map( e => e.type ), [ "sources", "text", "done" ] );
+		assert.match( hi[1].text, /^Hi! I can answer questions about Pat's/ );
+		assert.equal( hi[2].gated, false );
+		assert.equal( ( await events( await ask( post( { question: "Thanks!" } ) ) ) )[1].text, "Anytime!" );
+		assert.match( ( await events( await ask( post( { question: "Tell me a joke" } ) ) ) )[1].text, /^From my book:\n\n> Why wouldn't the leopard/ );
+		assert.equal( anthropic.calls.length, 0 );
+		assert.equal( data.pipelines.length, 0 );
+		assert.deepEqual( data.questions.map( q => [ q.reason, q.gated ] ), [ [ "greeting", false ], [ "thanks", false ], [ "joke", false ] ] );
+	} );
+
+	it( "searches for a joke request when it has no jokes, and for small talk with a question in it", async () => {
+		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ) ] } );
+		const anthropic = fakeAnthropic( "An answer." );
+		const ask = createAskHandler( { db, anthropic, site } );
+		await events( await ask( post( { question: "Tell me a joke" } ) ) );
+		await events( await ask( post( { question: "Hi, do you draw dogs?" } ) ) );
+		assert.equal( anthropic.calls.length, 2 );
+		assert.equal( data.pipelines.length, 2 );
+	} );
+
+	it( "tells an off-topic visitor a joke, if it has any", async () => {
+		const { db } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.3 ) ] } );
+		const jokes = [ { setup: "Why wouldn't the leopard play hide-and-seek?", punchline: "Because he was always spotted." } ];
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site, replies: { offTopic: "Wrong website.", jokes }, random: () => 0 } );
+		const out = await events( await ask( post( { question: "Capital of Peru?" } ) ) );
+		assert.equal( out[1].text, "Wrong website.\n\nHere's a joke instead:\n\n> Why wouldn't the leopard play hide-and-seek?\n>\n> **Because he was always spotted.**\n\nTry asking about a post, a talk or one of the projects." );
+		assert.equal( out[2].gated, true );
+	} );
+
 	it( "answers off-topic questions without calling the LLM", async () => {
 		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.3 ) ] } );
 		const anthropic = fakeAnthropic( "should not be used" );
@@ -242,7 +286,7 @@ describe( "ask handler", () => {
 	it( "passes search options through, for hybrid search", async () => {
 		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.9 ) ] } );
 		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "Hi." ), site, searchOptions: { textIndex: "chunks_text" } } );
-		await events( await ask( post( { question: "Hi" } ) ) );
+		await events( await ask( post( { question: "What is inkleaf?" } ) ) );
 		assert.equal( data.pipelines[0][0].$rankFusion.input.pipelines.keywords[0].$search.index, "chunks_text" );
 	} );
 
@@ -252,7 +296,7 @@ describe( "ask handler", () => {
 			throw new Error( "Rerank API answered 429" );
 		};
 		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site, reranker, log: { error() {} } } );
-		assert.equal( ( await ask( post( { question: "Hi" } ) ) ).status, 503 );
+		assert.equal( ( await ask( post( { question: "What is inkleaf?" } ) ) ).status, 503 );
 	} );
 
 	it( "says something when the model declines", async () => {

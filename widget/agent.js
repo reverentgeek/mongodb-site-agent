@@ -41,7 +41,7 @@ const DEFAULTS = {
 
 const ERRORS = {
 	404: "The assistant isn't available on this copy of the site.",
-	429: "That's the limit for today. Try again tomorrow.",
+	429: "That's a lot of questions in a row. Give it a minute and try again.",
 	failed: "The assistant didn't answer. Try again in a moment.",
 	verify: "The check that you're a person didn't finish. Reload the page and try again."
 };
@@ -287,7 +287,8 @@ export function createSiteAgent( options = {} ) {
 			} );
 			if ( !response.ok ) {
 				const body = await response.json().catch( () => ( {} ) );
-				throw new Error( errors[response.status] || body.error || errors.failed );
+				// The server's own errors have a code ("daily-limit"); a host's don't (its per-minute 429)
+				throw new Error( ( body.code && errors[body.code] ) || ( body.code && body.error ) || errors[response.status] || body.error || errors.failed );
 			}
 
 			if ( bubble.classList.contains( "is-thinking" ) && art.searching ) pose( art.thinking || art.ok ); // found; now writing

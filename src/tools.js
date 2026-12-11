@@ -75,8 +75,10 @@ function pick( questions, count, random = Math.random ) {
  * - `code`: the discount code (keep it out of your repo; read it from an environment variable)
  * - `reward`: what the code gets, like "50% off a hand-drawn avatar"
  * - `howToUse`: one line on where to use it, like "Enter it at checkout on https://x.dev/avatars/"
+ * - `cheer`: the line for a visitor who gets them all right (default "All 3 right!")
+ * - `consolation`: a function that returns a line (or "") for after a wrong answer, like a joke
  */
-export function questTools( { questions, code, reward, howToUse = "", length = QUEST_DEFAULTS.length, attemptsPerDay = QUEST_DEFAULTS.attemptsPerDay, random } ) {
+export function questTools( { questions, code, reward, howToUse = "", length = QUEST_DEFAULTS.length, attemptsPerDay = QUEST_DEFAULTS.attemptsPerDay, cheer, consolation = () => "", random } ) {
 	if ( !code ) throw new Error( "The avatar quest needs a discount code." );
 	if ( !Array.isArray( questions ) || questions.length < length ) throw new Error( `The avatar quest needs at least ${ length } questions.` );
 	for ( const q of questions ) {
@@ -119,7 +121,9 @@ export function questTools( { questions, code, reward, howToUse = "", length = Q
 		async answer( reply, quest, ctx, emit ) {
 			const question = questions[quest.ids[quest.index]];
 			if ( gradeAnswer( reply, question ) === "wrong" ) {
-				emit( `Not quite. The answer was **${ LETTERS[question.answer] }. ${ question.choices[question.answer] }** That ends this quest, but you can start it again with new questions (up to ${ attemptsPerDay } quests a day). Just say "start the quest again."` );
+				// Something to soften it, then how to play again, last
+				const softer = consolation();
+				emit( `Not quite. The answer was **${ LETTERS[question.answer] }. ${ question.choices[question.answer] }**${ softer ? `\n\n${ softer }\n\n` : " " }That ends this quest, but you can start it again with new questions (up to ${ attemptsPerDay } quests a day). Just say "start the quest again."` );
 				return { ...quest, status: "failed", justEnded: true };
 			}
 			const next = quest.index + 1;
@@ -127,7 +131,7 @@ export function questTools( { questions, code, reward, howToUse = "", length = Q
 				emit( `Right!\n\n${ showQuestion( questions[quest.ids[next]], next + 1, length ) }` );
 				return { ...quest, index: next };
 			}
-			emit( `All ${ length } right! Here's your code for ${ reward }: **${ code }**${ howToUse ? `\n\n${ howToUse }` : "" }` );
+			emit( `${ cheer ?? `All ${ length } right!` } Here's your code for ${ reward }: **${ code }**${ howToUse ? `\n\n${ howToUse }` : "" }` );
 			await ctx.db.collection( "rewards" ).insertOne( { ipHash: ctx.ipHash, sessionId: ctx.sessionId, createdAt: new Date(), expiresAt: ctx.expiresAt } );
 			return { ...quest, status: "passed" };
 		},

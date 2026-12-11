@@ -67,8 +67,8 @@ async function say( ask, question, ip = "1.1.1.1" ) {
 	return { events, text: events.filter( e => e.type === "text" ).map( e => e.text ).join( "" ), done: events.at( -1 ) };
 }
 
-function agent( { anthropic, db, tools, reranker } ) {
-	return createAskHandler( { db, anthropic, site, tools, reranker, checkpointer: new MemorySaver(), log: { error() {} } } );
+function agent( { anthropic, db, tools, reranker, replies } ) {
+	return createAskHandler( { db, anthropic, site, tools, reranker, replies, checkpointer: new MemorySaver(), log: { error() {} } } );
 }
 
 describe( "grading and confirming", () => {
@@ -115,6 +115,20 @@ describe( "the avatar quest", () => {
 		assert.doesNotMatch( JSON.stringify( anthropic.calls ), /"answer"/ ); // the model never sees which choice is right
 		assert.equal( data.inserts.rewards.length, 1 );
 		assert.deepEqual( data.questions.map( q => q.tools ), [ [ "start_avatar_quest" ], [ "quest_answer" ], [ "quest_answer" ], [ "quest_answer" ] ] );
+	} );
+
+	it( "cheers a win, and softens a loss with a joke, then says how to play again", async () => {
+		const { db } = fakeDb();
+		const anthropic = scriptedAnthropic( [ { tool: { name: "start_avatar_quest" } }, { tool: { name: "start_avatar_quest" } } ] );
+		const jokes = [ { setup: "Why wouldn't the leopard play hide-and-seek?", punchline: "Because he was always spotted." } ];
+		const ask = agent( { anthropic, db, tools: { quest: { ...quest, cheer: "You know this site better than I do!" } }, replies: { jokes, consolation: "Here's a joke to soften the blow:" } } );
+		await say( ask, "Any deals on avatars?" );
+		const lost = await say( ask, "A" );
+		assert.match( lost.text, /^Not quite\. The answer was \*\*B\. Right \w+\*\*\n\nHere's a joke to soften the blow:\n\n> Why wouldn't the leopard play hide-and-seek\?\n>\n> \*\*Because he was always spotted\.\*\*\n\nThat ends this quest, .*"start the quest again\."$/s );
+		await say( ask, "Start the quest again." );
+		await say( ask, "B" );
+		await say( ask, "B" );
+		assert.match( ( await say( ask, "B" ) ).text, new RegExp( `^You know this site better than I do! Here's your code for 50% off an avatar: \\*\\*${ CODE }` ) );
 	} );
 
 	it( "is open book: answers questions mid-quest, then shows the open question again", async () => {
@@ -218,6 +232,18 @@ describe( "sending a message", () => {
 		assert.equal( ( await say( ask, "yes" ) ).text, "Sent! Pat will see it soon." );
 		assert.equal( delivered[0].replyTo, "sam@example.com" );
 		assert.deepEqual( data.questions.map( q => q.tools ), [ [ "send_message" ], [ "draft_reply" ], [ "confirm" ] ] );
+	} );
+
+	it( "drafts small talk as the message, and doesn't answer it", async () => {
+		const { db } = fakeDb( { score: 0.2 } );
+		const anthropic = scriptedAnthropic( [ { tool: { name: "send_message", input: {} } } ] );
+		const reranker = async ( q, texts ) => texts.map( () => ( /message/i.test( q ) ? 0.8 : 0.2 ) );
+		const ask = agent( { anthropic, db, tools: { message: { deliver: async () => {} } }, reranker } );
+		await say( ask, "Send Pat a message" );
+		assert.match( ( await say( ask, "Thanks!" ) ).text, /^Here's your message to Pat:\n\n> Thanks!/ ); // the message, not "You're welcome!"
+		// And a "hi" while a draft waits is answered by code, with the reminder after it
+		const hi = await say( ask, "hi" );
+		assert.match( hi.text, /^Hi! I can answer[^]*\n\nYour message to Pat is still waiting\./ );
 	} );
 
 	it( "routes only a clear request to send_message", async () => {

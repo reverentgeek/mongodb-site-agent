@@ -15,7 +15,8 @@ import { Command } from "@langchain/langgraph";
 import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
 import { createAgentGraph, waitingForReply } from "./agent.js";
 import { hashIp, overDailyLimit, readBody, verifyTurnstile } from "./guards.js";
-import { offTopicReply, sourcesOf, systemPrompt } from "./prompt.js";
+import { sourcesOf, systemPrompt } from "./prompt.js";
+import { cannedReplies, smallTalk } from "./replies.js";
 import { search } from "./search.js";
 import { confirmation, emailIn, messageTools, questTools } from "./tools.js";
 
@@ -49,19 +50,24 @@ const line = event => `${ JSON.stringify( event ) }\n`;
  *   for hybrid search
  * - `tools`: opt-in tools. `quest` takes questTools()'s options (questions, code, reward,
  *   howToUse); `message` takes messageTools()'s (deliver, perDay). See tools.js.
+ * - `replies`: the replies code writes, with no LLM call (off topic, "hi", "thanks", jokes,
+ *   the daily limit), each one text or a list to pick from at random. See replies.js.
  * - `checkpointer`: where conversations are saved; by default a MongoDBSaver in `db` whose
  *   documents expire a day after a conversation's last message
  */
-export function createAskHandler( { db, anthropic, site, turnstileSecret = "", ipSalt = "", enabled = true, reranker, searchOptions = {}, tools = {}, checkpointer, options = {}, log = console } ) {
+export function createAskHandler( { db, anthropic, site, turnstileSecret = "", ipSalt = "", enabled = true, reranker, searchOptions = {}, tools = {}, replies: replyOptions = {}, checkpointer, options = {}, log = console, random = Math.random } ) {
 	const settings = { ...ASK_DEFAULTS, ...options };
 	const searchSettings = { ...searchOptions, reranker };
 	const chunks = db.collection( "chunks" );
 	const questions = db.collection( "questions" );
 	const rateLimits = db.collection( "rate_limits" );
+	// A wrong quest answer gets a joke, if there are any
+	const consolation = () => replies.consolation();
 	const toolsets = [
-		tools.quest && questTools( tools.quest ),
+		tools.quest && questTools( { consolation, ...tools.quest } ),
 		tools.message && messageTools( { owner: site.owner, ...tools.message } )
 	].filter( Boolean );
+	const replies = cannedReplies( site, toolsets, replyOptions, random );
 	const graph = createAgentGraph( {
 		anthropic,
 		system: systemPrompt( site, toolsets ),
@@ -92,7 +98,8 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		}
 		const ipHash = hashIp( ip, ipSalt );
 		if ( await overDailyLimit( rateLimits, ipHash, { limit: settings.dailyLimit } ) ) {
-			return json( 429, { error: "That's the limit for today. Try again tomorrow." } );
+			// The code tells the widget this isn't a host's per-minute limit, which is a 429 too
+			return json( 429, { error: replies.dailyLimit, code: "daily-limit" } );
 		}
 
 		const started = Date.now();
@@ -107,15 +114,47 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		}
 		const state = saved.values ?? {};
 		const paused = waitingForReply( saved );
+		const questToolset = toolsets.find( t => t.name === "quest" );
+		let topScore = 0;
+		const turn = { tools: [], usage: null, stopReason: null };
+		const record = async ( fields ) => {
+			const now = new Date();
+			await questions.insertOne( {
+				question,
+				sessionId,
+				ipHash,
+				topScore,
+				model: settings.model,
+				ms: Date.now() - started,
+				createdAt: now,
+				expiresAt: new Date( now.getTime() + settings.logDays * DAY_MS ),
+				...fields
+			} );
+		};
+		// A waiting draft stays paused, and an open quest question stays open, and a reply code writes says so
+		const reminderFor = () => ( paused ? toolsets.find( t => t.name === "message" )?.reminder( state.draft ) : state.quest?.status === "active" ? questToolset?.reminder( state.quest ) : null );
+		const written = ( text, gated ) => {
+			const reminder = reminderFor();
+			return new Response( [ line( { type: "sources", sources: [] } ), line( { type: "text", text: reminder ? `${ text }\n\n${ reminder }` : text } ), line( { type: "done", gated } ) ].join( "" ), {
+				headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" }
+			} );
+		};
+
+		// "Hi", "thanks" and "tell me a joke" get a reply from code: no search and no LLM call.
+		// Not the words for a draft (after "What would you like to say?"). A draft waiting for
+		// "yes" or "no" keeps waiting, with its reminder: small talk is never a "yes".
+		const talk = !state.awaitingMessage ? smallTalk( question ) : null;
+		if ( talk && ( talk !== "joke" || replies.hasJokes ) ) {
+			await record( { gated: false, reason: talk } );
+			return written( replies[talk](), false );
+		}
 		// A "yes", a "no" or an email address for a waiting draft needs no search: it only
 		// resumes the graph. Anything else is answered, so it's searched for.
 		// A letter for an open quest question is graded by code, so it needs no search either.
-		const questToolset = toolsets.find( t => t.name === "quest" );
 		const questAnswer = !paused && !state.awaitingMessage && ( questToolset?.isAnswer( question, state.quest ) ?? false );
 		const needsSearch = !questAnswer && ( !paused || ( confirmation( question ) === null && !emailIn( question ) ) );
 
 		let relevant = [];
-		let topScore = 0;
 		let reason = questAnswer ? "quest" : null; // why the model is called: "content", "message", "quest", "cancelled" or "tools"
 		let forceTool = null;
 		if ( needsSearch ) {
@@ -153,30 +192,9 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			else if ( reason && questToolset && !state.awaitingMessage && !paused && startsQuest( question, state.quest ) ) forceTool = "start_avatar_quest";
 		}
 
-		const turn = { tools: [], usage: null, stopReason: null };
-		const record = async ( fields ) => {
-			const now = new Date();
-			await questions.insertOne( {
-				question,
-				sessionId,
-				ipHash,
-				topScore,
-				model: settings.model,
-				ms: Date.now() - started,
-				createdAt: now,
-				expiresAt: new Date( now.getTime() + settings.logDays * DAY_MS ),
-				...fields
-			} );
-		};
-
 		if ( needsSearch && !reason ) {
 			await record( { gated: true, ...( paused ? { draftWaiting: true } : {} ) } );
-			// A waiting draft stays paused, and an open quest question stays open, and the reply says so
-			const reminder = paused ? toolsets.find( t => t.name === "message" )?.reminder( state.draft ) : state.quest?.status === "active" ? questToolset?.reminder( state.quest ) : null;
-			const reply = offTopicReply( site, toolsets ) + ( reminder ? `\n\n${ reminder }` : "" );
-			return new Response( [ line( { type: "sources", sources: [] } ), line( { type: "text", text: reply } ), line( { type: "done", gated: true } ) ].join( "" ), {
-				headers: { "Content-Type": "application/x-ndjson; charset=utf-8" }
-			} );
+			return written( replies.offTopic(), true );
 		}
 
 		const ctx = {

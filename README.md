@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.4.7
+pnpm add github:reverentgeek/mongodb-site-agent#v0.5.0
 ```
 
 ```js
@@ -158,10 +158,11 @@ For each `POST { question, sessionId, token }` it:
 
 1. Checks the kill switch, the input (up to 500 characters), the Cloudflare Turnstile token (when `TURNSTILE_SECRET` is set) and a daily limit per salted IP hash.
 2. Loads the conversation from the LangGraph checkpointer, so follow-ups like "How do I run it?" work. The search uses the previous question too. If the conversation is paused waiting for a "yes" or "no" to a message draft, a "yes" or "no" resumes it and nothing else happens.
-3. Finds 20 candidates with `$vectorSearch`, or with hybrid search when `searchOptions.textIndex` is set, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
-4. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call. With tools on, a few exceptions, decided by code: a quest answer ("B" matches no page; code grades it, with no search and no LLM call), a question that names the quest ("Start the quest again") or comes right after one ended ("try again"), and a question that clears the same cutoff against the tools' descriptions ("Do you have a coupon code?").
-5. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`). Claude can call the tools along the way.
-6. Logs the question, top score, timing, token usage and any tools called to `questions`. Conversations expire a day after their last message, and logs, messages, rewards and rate-limit counters after 90 days, through TTL indexes (`pnpm run create-index` creates them).
+3. Answers small talk from code, with no search and no LLM call: a greeting ("hi"), a thank-you, and, if you gave it jokes, a request for one ("Tell me a joke"). Only whole messages count ("Hi, do you draw dogs?" is a question), and never the reply to "What would you like to say?" or to a waiting draft. See [Replies with some personality](#replies-with-some-personality).
+4. Finds 20 candidates with `$vectorSearch`, or with hybrid search when `searchOptions.textIndex` is set, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
+5. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call. With tools on, a few exceptions, decided by code: a quest answer ("B" matches no page; code grades it, with no search and no LLM call), a question that names the quest ("Start the quest again") or comes right after one ended ("try again"), and a question that clears the same cutoff against the tools' descriptions ("Do you have a coupon code?").
+6. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`). Claude can call the tools along the way.
+7. Logs the question, top score, timing, token usage and any tools called to `questions`. Conversations expire a day after their last message, and logs, messages, rewards and rate-limit counters after 90 days, through TTL indexes (`pnpm run create-index` creates them).
 
 Try it without Netlify (Turnstile is skipped):
 
@@ -198,6 +199,33 @@ It adds about 30 to 75 ms a question. A keyword weight of 0.5 was no better than
 pnpm run eval -- --api            # vector search
 pnpm run eval -- --api --hybrid   # hybrid search
 ```
+
+### Replies with some personality
+
+The replies code writes (off topic, small talk, and the daily limit) are plain unless you pass `replies`. Each one is text, or a list to pick from at random, so a visitor who asks twice doesn't get the same line:
+
+```js
+createAskHandler( {
+	/* ... */
+	replies: {
+		offTopic: [ "Hmm, I've read everything on this site, and that's not in there.", "Great question! Wrong website, though." ],
+		help: "Try asking about a post, a talk, or one of the projects.",
+		greeting: "Hi there! I've read everything on this site, so ask away.",
+		thanks: [ "You're welcome!", "Anytime!" ],
+		jokes: [ { setup: "Why wouldn't the leopard play hide-and-seek?", punchline: "Because he was always spotted." } ],
+		jokeIntro: "Here's one of my favorites:",
+		offTopicJokeIntro: "But since you came all this way, here's a joke:",
+		consolation: "Here's a joke to make up for it:",
+		jokesUrl: "https://example.com/jokes/",
+		jokesLink: "More jokes",
+		dailyLimit: "I've answered so many questions today that I need a nap. Come back tomorrow?"
+	}
+} );
+```
+
+With `jokes`, an off-topic question gets one (between the first line and the help line), "Tell me a joke" gets one with no search and no LLM call, and so does a wrong quest answer, before how to play again. Without `jokes`, a joke request is searched for like any question. The help line ends with what else the agent can do, from the tools that are on. A reply code writes keeps a waiting draft or an open quest question, with its reminder, just like an answer. Give the quest its own line for a win with `cheer` in its options (`cheer: "All 3 right! You know this site better than I do."`).
+
+Off-topic replies get the shrug drawing in the widget, and small talk gets the usual one. The daily limit's error has `code: "daily-limit"`, so the widget can tell it from a host's per-minute 429.
 
 ## Tools: the avatar quest and messages
 
@@ -273,7 +301,7 @@ launcher.addEventListener( "click", agent.toggle );
 | `note` | a reminder to check the links | Small print under the input. Say how long you keep questions here. |
 | `placeholder` | `"Ask a question"` | The input's placeholder. |
 | `art` | none | Your drawings as SVG markup: `ok`, `thinking`, `shrug`, `thinkingText`, and `thinkingDots`, plus `searching` (shown until the response starts, while the site is searched) and `working` (while a tool runs, from the server's `status` event) if you have them. With them, each answer gets a figure beside it, like a comic strip. Without them, the panel shows "Thinking…" and "…" instead. |
-| `errors` | English messages | Replacements for the error messages, keyed by HTTP status (`404`, `429`), `failed`, or `verify`. |
+| `errors` | English messages | Replacements for the error messages, keyed by HTTP status (`404`, or `429` for a host's per-minute limit), the server's error code (`daily-limit`), `failed`, or `verify`. The server's own message is used for a code with no replacement. |
 | `storageKey`, `maxLength`, `container` | `"site-agent"`, `500`, `document.body` | Where the conversation is saved, the longest question, and where the panel goes. |
 
 Theme it with the custom properties at the top of `agent.css` (`--agent-ink`, `--agent-blue`, and the rest), and `--agent-font` for the font. [`examples/widget/index.html`](examples/widget/index.html) is a page with a plain button. Serve the repo (for example, `python3 -m http.server`) and open `/examples/widget/` to try it.
