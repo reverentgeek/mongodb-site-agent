@@ -1,6 +1,6 @@
 {
 	"name": "mongodb-site-agent",
-	"version": "0.5.0",
+	"version": "0.5.1",
 	"private": true,
 	"description": "An open-source Q&A agent for a personal or company website, using MongoDB Atlas automated embedding, Claude and Netlify Functions",
 	"type": "module",

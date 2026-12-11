@@ -7,6 +7,8 @@ const asList = value => ( value === undefined ? [] : Array.isArray( value ) ? va
 
 // Whole messages only: "Hi, do you draw dogs?" is a question, so it's searched for
 const GREETING = /^(?:hi|hello|hey|heya|hiya|howdy|yo|greetings|good (?:morning|afternoon|evening|day))(?:,?\s+(?:there|all|everyone|friend|folks|[\p{L}'-]+))?[\s!.,?\p{Extended_Pictographic}️]*$/iu;
+// "Who are you?" and "What's your name?" get the greeting, which says what it can do
+const WHO = /^(?:(?:and\s+)?who\s+(?:are|r)\s+(?:you|u)|what(?:'s|\s+is)\s+your\s+name|what\s+are\s+you|do\s+you\s+have\s+a\s+name)[\s!.?]*$/iu;
 const THANKS = /^(?:(?:ok(?:ay)?|cool|great|awesome|perfect|nice),?\s+)?(?:thanks|thank you|thx|ty|cheers|much appreciated)(?:\s+(?:so much|a lot|very much|again))?(?:,?\s+[\p{L}'-]+)?[\s!.,\p{Extended_Pictographic}️]*$/iu;
 const JOKE = [
 	// "Tell me a joke", "Can you tell me another dad joke, please?", "Give me your best pun"
@@ -19,7 +21,7 @@ const JOKE = [
 export function smallTalk( question ) {
 	const text = String( question ).trim();
 	if ( JOKE.some( r => r.test( text ) ) ) return "joke";
-	if ( GREETING.test( text ) ) return "greeting";
+	if ( GREETING.test( text ) || WHO.test( text ) ) return "greeting";
 	if ( THANKS.test( text ) ) return "thanks";
 	return null;
 }
@@ -38,7 +40,8 @@ export function toolExtras( owner, toolsets = [] ) {
  * means "pick one at random each time".
  * - `offTopic`: the first line for a question that matches nothing on the site
  * - `help`: what to ask instead, after it (the tools are added to the end)
- * - `greeting`: the reply to "hi" (the help line and the tools are added to it)
+ * - `greeting`: the reply to "hi", "Who are you?" or "What's your name?" (the help line and
+ *   the tools are added to it)
  * - `thanks`: the reply to "thanks"
  * - `jokes`: `[ { setup, punchline } ]`. With jokes, an off-topic reply has one, and so does
  *   "Tell me a joke". Without them, a joke request is searched for like any question.
@@ -48,13 +51,13 @@ export function toolExtras( owner, toolsets = [] ) {
  * - `consolation`: the line before a joke after a wrong quest answer
  * - `dailyLimit`: the error for a visitor who reached the daily limit
  */
-export function cannedReplies( { owner }, toolsets = [], options = {}, random = Math.random ) {
+export function cannedReplies( { owner, assistantName }, toolsets = [], options = {}, random = Math.random ) {
 	const also = toolExtras( owner, toolsets );
 	const jokes = asList( options.jokes ).filter( j => j?.setup && j?.punchline );
 	const lines = {
 		offTopic: asList( options.offTopic ?? `I can only answer questions about ${ owner }'s website, writing, talks and GitHub projects, and I couldn't find anything here that matches.` ),
 		help: asList( options.help ?? "Try asking about a post, a talk or one of the projects." ),
-		greeting: asList( options.greeting ?? `Hi! I can answer questions about ${ owner }'s website, writing, talks and GitHub projects.` ),
+		greeting: asList( options.greeting ?? `Hi! ${ assistantName ? `I'm ${ assistantName }, an AI assistant. ` : "" }I can answer questions about ${ owner }'s website, writing, talks and GitHub projects.` ),
 		thanks: asList( options.thanks ?? "You're welcome!" ),
 		jokeIntro: asList( options.jokeIntro ?? "Here's one:" ),
 		offTopicJokeIntro: asList( options.offTopicJokeIntro ?? "Here's a joke instead:" ),

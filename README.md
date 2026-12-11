@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.5.0
+pnpm add github:reverentgeek/mongodb-site-agent#v0.5.1
 ```
 
 ```js
@@ -158,7 +158,7 @@ For each `POST { question, sessionId, token }` it:
 
 1. Checks the kill switch, the input (up to 500 characters), the Cloudflare Turnstile token (when `TURNSTILE_SECRET` is set) and a daily limit per salted IP hash.
 2. Loads the conversation from the LangGraph checkpointer, so follow-ups like "How do I run it?" work. The search uses the previous question too. If the conversation is paused waiting for a "yes" or "no" to a message draft, a "yes" or "no" resumes it and nothing else happens.
-3. Answers small talk from code, with no search and no LLM call: a greeting ("hi"), a thank-you, and, if you gave it jokes, a request for one ("Tell me a joke"). Only whole messages count ("Hi, do you draw dogs?" is a question), and never the reply to "What would you like to say?" or to a waiting draft. See [Replies with some personality](#replies-with-some-personality).
+3. Answers small talk from code, with no search and no LLM call: a greeting ("hi", or "Who are you?"), a thank-you, and, if you gave it jokes, a request for one ("Tell me a joke"). Only whole messages count ("Hi, do you draw dogs?" is a question), and never the reply to "What would you like to say?" or to a waiting draft. See [Replies with some personality](#replies-with-some-personality).
 4. Finds 20 candidates with `$vectorSearch`, or with hybrid search when `searchOptions.textIndex` is set, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
 5. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call. With tools on, a few exceptions, decided by code: a quest answer ("B" matches no page; code grades it, with no search and no LLM call), a question that names the quest ("Start the quest again") or comes right after one ended ("try again"), and a question that clears the same cutoff against the tools' descriptions ("Do you have a coupon code?").
 6. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`). Claude can call the tools along the way.
@@ -201,6 +201,8 @@ pnpm run eval -- --api --hybrid   # hybrid search
 ```
 
 ### Replies with some personality
+
+Give the assistant a name with `site.assistantName` (`site: { siteName, siteUrl, owner, assistantName: "DoodleBot" }`). The system prompt tells Claude its name, and that it isn't you, and the default greeting says it.
 
 The replies code writes (off topic, small talk, and the daily limit) are plain unless you pass `replies`. Each one is text, or a list to pick from at random, so a visitor who asks twice doesn't get the same line:
 

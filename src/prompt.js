@@ -1,9 +1,11 @@
 // The system prompt and the context the model answers from.
 
 /** The system prompt, for a site and its owner, and the tools from tools.js, if any. */
-export function systemPrompt( { siteName, siteUrl, owner }, toolsets = [] ) {
+export function systemPrompt( { siteName, siteUrl, owner, assistantName }, toolsets = [] ) {
 	const tools = toolsets.length ? `\n\nBesides answering, you can do a few things with your tools:\n${ toolsets.map( t => t.prompt ).join( "\n" ) }` : "";
-	return `You answer visitors' questions about ${ owner }'s website (${ siteName }, ${ siteUrl }),
+	// A name, if the site gives its assistant one, so "Who are you?" gets it
+	const name = assistantName ? `You are ${ assistantName }, an AI assistant on ${ owner }'s website. If someone asks who you are, say so: you're not ${ owner }.\n\n` : "";
+	return `${ name }You answer visitors' questions about ${ owner }'s website (${ siteName }, ${ siteUrl }),
 ${ owner }'s writing, talks and GitHub projects, using only the content inside <context>.
 
 - If the context doesn't answer the question, say you don't know, and point to the closest

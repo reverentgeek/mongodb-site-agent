@@ -11,12 +11,13 @@ const first = () => 0; // always the first of a list
 describe( "small talk", () => {
 	it( "knows a greeting, a thank-you and a joke request, as whole messages", () => {
 		for ( const q of [ "hi", "Hello!", "hey there", "Hi Pat 👋", "Good morning", "howdy, friend" ] ) assert.equal( smallTalk( q ), "greeting", q );
+		for ( const q of [ "Who are you?", "what's your name", "What is your name?", "What are you?", "Do you have a name?" ] ) assert.equal( smallTalk( q ), "greeting", q );
 		for ( const q of [ "thanks", "Thank you so much!", "ok, thanks", "Thanks Pat 🙏", "cheers" ] ) assert.equal( smallTalk( q ), "thanks", q );
 		for ( const q of [ "Tell me a joke", "Can you tell me another dad joke, please?", "Give me your best pun", "Know any jokes?", "Got any dad jokes?", "Another joke!", "make me laugh", "joke please", "Dad joke" ] ) assert.equal( smallTalk( q ), "joke", q );
 	} );
 
 	it( "leaves questions alone, even ones that start like small talk", () => {
-		for ( const q of [ "Hi, do you draw dogs?", "Hello, what is inkleaf?", "Thanks, but how do I run it?", "Tell me about the dad jokes book", "Where can I buy the dad jokes book?", "What's your favorite joke?", "Who is Pat?", "yes", "B" ] ) assert.equal( smallTalk( q ), null, q );
+		for ( const q of [ "What is your name for this project?", "Hi, do you draw dogs?", "Hello, what is inkleaf?", "Thanks, but how do I run it?", "Tell me about the dad jokes book", "Where can I buy the dad jokes book?", "What's your favorite joke?", "Who is Pat?", "yes", "B" ] ) assert.equal( smallTalk( q ), null, q );
 	} );
 } );
 
@@ -38,6 +39,10 @@ describe( "canned replies", () => {
 		assert.equal( reply, "Wrong website.\n\nHere's a joke instead:\n\n> Why wouldn't the leopard play hide-and-seek?\n>\n> **Because he was always spotted.**\n\n[More jokes](https://x.dev/jokes/)\n\nAsk about a post." );
 		assert.match( cannedReplies( site, [], options, first ).offTopic(), /^Not here\./ );
 		assert.match( cannedReplies( site, [], { jokes, jokeIntro: "From my book:" }, first ).joke(), /^From my book:\n\n> Why/ );
+	} );
+
+	it( "say the assistant's name in the default greeting, when it has one", () => {
+		assert.match( cannedReplies( { ...site, assistantName: "DoodleBot" }, [], {}, first ).greeting(), /^Hi! I'm DoodleBot, an AI assistant\. I can answer/ );
 	} );
 
 	it( "ignore jokes without a setup and a punchline", () => {

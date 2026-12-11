@@ -40,7 +40,8 @@ const line = event => `${ JSON.stringify( event ) }\n`;
  * Creates the handler.
  * - `db`: a MongoDB Db with the `chunks` collection (others are created as needed)
  * - `anthropic`: an Anthropic client
- * - `site`: `{ siteName, siteUrl, owner }` for the prompt
+ * - `site`: `{ siteName, siteUrl, owner, assistantName }` for the prompt (`assistantName` is
+ *   optional: a name for the assistant, like "DoodleBot")
  * - `turnstileSecret`: when set, every request needs a valid Turnstile token
  * - `ipSalt`: salt for the IP hashes
  * - `enabled`: false turns the assistant off (the kill switch)

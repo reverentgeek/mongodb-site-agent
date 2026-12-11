@@ -88,6 +88,12 @@ describe( "guards", () => {
 } );
 
 describe( "search and prompt", () => {
+	it( "gives the assistant its name, when the site has one", async () => {
+		const { systemPrompt } = await import( "../src/prompt.js" );
+		assert.match( systemPrompt( { ...site, assistantName: "DoodleBot" } ), /^You are DoodleBot, an AI assistant on Pat's website\. If someone asks who you are, say so: you're not Pat\.\n\nYou answer/ );
+		assert.match( systemPrompt( site ), /^You answer visitors' questions/ );
+	} );
+
 	it( "reranks vector search candidates and keeps the best", () => {
 		const stages = searchPipeline( "q", { index: "i", candidates: 20, keep: 8, rerankModel: "rerank-3" } );
 		assert.deepEqual( stages.map( s => Object.keys( s )[0] ), [ "$vectorSearch", "$rerank", "$addFields", "$limit", "$project" ] );
