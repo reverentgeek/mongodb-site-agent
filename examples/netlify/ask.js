@@ -8,7 +8,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { MongoClient } from "mongodb";
-import { createApiReranker, createAskHandler, netlifyFormDelivery } from "mongodb-site-agent"; // pnpm add github:reverentgeek/mongodb-site-agent#v0.5.1
+import { createApiReranker, createAskHandler, netlifyFormDelivery } from "mongodb-site-agent"; // pnpm add github:reverentgeek/mongodb-site-agent#v0.5.2
 
 // Created outside the handler so warm invocations reuse the connection. Assumes low,
 // bursty traffic: each function instance serves one request at a time.
