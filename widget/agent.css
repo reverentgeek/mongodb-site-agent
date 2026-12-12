@@ -60,13 +60,14 @@
 }
 
 /* The header band: site blue, with the header image hanging over its top edge, outlined
-   and shadowed like the panel */
+   and shadowed like the panel. The left padding clears the image and its shadow, plus
+   about 1rem. */
 .agent-head {
 	position: relative;
 	display: flex;
 	align-items: center;
 	gap: 0.75rem;
-	padding: 0.75rem 0.75rem 0.75rem 5.25rem;
+	padding: 0.75rem 0.75rem 0.75rem 6.25rem;
 	min-height: 4rem;
 	background: var(--agent-blue);
 	border-bottom: 2px solid var(--agent-ink);
@@ -465,7 +466,11 @@
 	.agent-head {
 		border-radius: 0;
 		padding-top: max(0.75rem, env(safe-area-inset-top));
-		padding-left: 4.75rem;
+		padding-left: 5.25rem;
+	}
+
+	.agent-head-plain {
+		padding-left: 1rem;
 	}
 
 	.agent-head-sticker {

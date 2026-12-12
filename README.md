@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.5.1
+pnpm add github:reverentgeek/mongodb-site-agent#v0.5.2
 ```
 
 ```js
