@@ -236,6 +236,28 @@ describe( "ask handler", () => {
 		assert.equal( data.pipelines.length, 2 );
 	} );
 
+	it( "declines a question its own site quotes, with no search and no LLM call", async () => {
+		const { db, data } = fakeDb( { hits: [ hit( "https://x.dev/my-agent/", 0.9 ) ] } );
+		const anthropic = fakeAnthropic( "Lima." );
+		const ask = createAskHandler( { db, anthropic, site, replies: { offTopic: "Wrong website.", decline: [ /capital of peru/i ] } } );
+		const out = await events( await ask( post( { question: "What's the capital of Peru?" } ) ) );
+		assert.match( out[1].text, /^Wrong website\./ );
+		assert.deepEqual( out[2], { type: "done", gated: true } );
+		assert.equal( data.pipelines.length, 0 );
+		assert.equal( anthropic.calls.length, 0 );
+		assert.deepEqual( data.questions.map( q => [ q.reason, q.gated ] ), [ [ "declined", true ] ] );
+	} );
+
+	it( "has an aside only for a question that matches nothing on the site", async () => {
+		const replies = { offTopic: "Wrong website.", asides: [ { match: /bacon/i, reply: "Never too much." } ] };
+		const off = createAskHandler( { db: fakeDb( { hits: [ hit( "https://x.dev/a/", 0.5 ) ] } ).db, anthropic: fakeAnthropic( "" ), site, replies } );
+		assert.match( ( await events( await off( post( { question: "Too much bacon?" } ) ) ) )[1].text, /^Never too much\./ );
+		const anthropic = fakeAnthropic( "Pat loves bacon." );
+		const on = createAskHandler( { db: fakeDb( { hits: [ hit( "https://x.dev/a/", 0.8 ) ] } ).db, anthropic, site, replies } );
+		await events( await on( post( { question: "Does Pat like bacon?" } ) ) );
+		assert.equal( anthropic.calls.length, 1 );
+	} );
+
 	it( "tells an off-topic visitor a joke, if it has any", async () => {
 		const { db } = fakeDb( { hits: [ hit( "https://x.dev/a/", 0.3 ) ] } );
 		const jokes = [ { setup: "Why wouldn't the leopard play hide-and-seek?", punchline: "Because he was always spotted." } ];

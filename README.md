@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.5.2
+pnpm add github:reverentgeek/mongodb-site-agent#v0.6.0
 ```
 
 ```js
@@ -158,7 +158,7 @@ For each `POST { question, sessionId, token }` it:
 
 1. Checks the kill switch, the input (up to 500 characters), the Cloudflare Turnstile token (when `TURNSTILE_SECRET` is set) and a daily limit per salted IP hash.
 2. Loads the conversation from the LangGraph checkpointer, so follow-ups like "How do I run it?" work. The search uses the previous question too. If the conversation is paused waiting for a "yes" or "no" to a message draft, a "yes" or "no" resumes it and nothing else happens.
-3. Answers small talk from code, with no search and no LLM call: a greeting ("hi", or "Who are you?"), a thank-you, and, if you gave it jokes, a request for one ("Tell me a joke"). Only whole messages count ("Hi, do you draw dogs?" is a question), and never the reply to "What would you like to say?" or to a waiting draft. See [Replies with some personality](#replies-with-some-personality).
+3. Answers small talk from code, with no search and no LLM call: a greeting ("hi", "Who are you?", or "What can you do?"), a thank-you, "Do you speak Spanish?", and, if you gave it jokes, a request for one ("Tell me a joke"). Only whole messages count ("Hi, do you draw dogs?" is a question), and never the reply to "What would you like to say?" or to a waiting draft. See [Replies with some personality](#replies-with-some-personality).
 4. Finds 20 candidates with `$vectorSearch`, or with hybrid search when `searchOptions.textIndex` is set, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
 5. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call. With tools on, a few exceptions, decided by code: a quest answer ("B" matches no page; code grades it, with no search and no LLM call), a question that names the quest ("Start the quest again") or comes right after one ended ("try again"), and a question that clears the same cutoff against the tools' descriptions ("Do you have a coupon code?").
 6. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`). Claude can call the tools along the way.
@@ -214,6 +214,8 @@ createAskHandler( {
 		help: "Try asking about a post, a talk, or one of the projects.",
 		greeting: "Hi there! I've read everything on this site, so ask away.",
 		thanks: [ "You're welcome!", "Anytime!" ],
+		asides: [ { match: /\bbacon\b/i, reply: "Too much bacon? I don't understand the question." } ],
+		decline: [ /^what's the capital of peru/i ],
 		jokes: [ { setup: "Why wouldn't the leopard play hide-and-seek?", punchline: "Because he was always spotted." } ],
 		jokeIntro: "Here's one of my favorites:",
 		offTopicJokeIntro: "But since you came all this way, here's a joke:",
@@ -226,6 +228,12 @@ createAskHandler( {
 ```
 
 With `jokes`, an off-topic question gets one (between the first line and the help line), "Tell me a joke" gets one with no search and no LLM call, and so does a wrong quest answer, before how to play again. Without `jokes`, a joke request is searched for like any question. The help line ends with what else the agent can do, from the tools that are on. A reply code writes keeps a waiting draft or an open quest question, with its reminder, just like an answer. Give the quest its own line for a win with `cheer` in its options (`cheer: "All 3 right! You know this site better than I do."`).
+
+**Languages.** Claude answers in the language of the question, and search finds the right pages for a question in another language. "Do you speak Spanish?" or "¿Hablas español?" matches no page, though, so code answers it, in Spanish, French, German, Portuguese or Italian, and in English for other languages. Set `language` to write your own reply.
+
+**Asides.** `asides` gives a question that matches nothing on your site its own first line, in place of an `offTopic` one. `match` is a regular expression. It's checked only after the score cutoff, so "Does Pat like bacon?" still gets an answer if a page has one.
+
+**Questions your own pages quote.** If you write a post that says "ask my agent the capital of Peru," that question now matches your post, clears the cutoff, and reaches the LLM. List questions like that in `decline`, and code answers them with the off-topic reply, with no search and no LLM call. After you publish a page about your agent, run `pnpm run tune --api --hybrid`: it lists the off-topic questions that get past the cutoff. (It tests search alone, so questions in `decline` are still listed.)
 
 Off-topic replies get the shrug drawing in the widget, and small talk gets the usual one. The daily limit's error has `code: "daily-limit"`, so the widget can tell it from a host's per-minute 429.
 

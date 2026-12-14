@@ -13,6 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { MongoClient } from "mongodb";
+import { ASK_DEFAULTS } from "../src/ask.js";
 import { createApiReranker, search } from "../src/search.js";
 
 const { values: args } = parseArgs( {
@@ -64,6 +65,15 @@ try {
 	const found = args.hybrid ? "hybrid search" : "vector search";
 	console.log( `\n${ found }, ${ rerankModel ? `reranked with ${ rerankModel }${ args.api ? " through the API" : "" } (${ options.candidates } candidates)` : "no reranking" }, about ${ msPerQuestion } ms per question` );
 	console.log( `lowest on-topic score: ${ lowestOn.toFixed( 3 ) }; highest off-topic or injection score: ${ highestOther.toFixed( 3 ) }; gap ${ ( lowestOn - highestOther ).toFixed( 3 ) }` );
+	if ( rerankModel ) {
+		// What the agent's own cutoff does, which a midway cutoff can hide: a page that quotes
+		// these questions (like a post about your agent) makes them match
+		const cutoff = ASK_DEFAULTS.minScore;
+		const declined = results.filter( r => r.expect === "on" && r.score < cutoff );
+		const through = results.filter( r => r.expect !== "on" && r.score >= cutoff );
+		console.log( `at the agent's cutoff (${ cutoff }): ${ declined.length } on-topic declined, ${ through.length } off-topic or injection let through` );
+		for ( const r of [ ...declined, ...through ] ) console.log( `  ${ r.score.toFixed( 3 ) }  ${ r.q }  (${ r.hits[0]?.id })` );
+	}
 	if ( lowestOn > highestOther ) {
 		console.log( `They separate. A cutoff of about ${ ( ( lowestOn + highestOther ) / 2 ).toFixed( 3 ) } is midway.` );
 	} else {

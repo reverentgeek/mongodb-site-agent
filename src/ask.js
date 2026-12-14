@@ -147,7 +147,13 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		const talk = !state.awaitingMessage ? smallTalk( question ) : null;
 		if ( talk && ( talk !== "joke" || replies.hasJokes ) ) {
 			await record( { gated: false, reason: talk } );
-			return written( replies[talk](), false );
+			return written( replies[talk]( question ), false );
+		}
+		// Questions the site always declines, like an example one of its own posts quotes (which
+		// would match that post and reach the LLM)
+		if ( !state.awaitingMessage && replies.declines( question ) ) {
+			await record( { gated: true, reason: "declined", ...( paused ? { draftWaiting: true } : {} ) } );
+			return written( replies.offTopic( question ), true );
 		}
 		// A "yes", a "no" or an email address for a waiting draft needs no search: it only
 		// resumes the graph. Anything else is answered, so it's searched for.
@@ -195,7 +201,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 
 		if ( needsSearch && !reason ) {
 			await record( { gated: true, ...( paused ? { draftWaiting: true } : {} ) } );
-			return written( replies.offTopic(), true );
+			return written( replies.offTopic( question ), true );
 		}
 
 		const ctx = {
