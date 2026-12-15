@@ -33,6 +33,8 @@ const DEFAULTS = {
 	headerImage: "",
 	art: {},
 	storageKey: "site-agent",
+	testParam: "agent-test",
+	testNote: "Test mode: questions from this browser are marked as tests in the log.",
 	maxLength: 500,
 	launcher: null,
 	container: null,
@@ -70,6 +72,7 @@ export function createSiteAgent( options = {} ) {
 	}
 
 	const state = load();
+	const test = testMode( settings );
 
 	function save() {
 		try {
@@ -167,7 +170,8 @@ export function createSiteAgent( options = {} ) {
 	const title = el( "h2", { id: "agent-title", class: "agent-title", text: settings.title } );
 	const subtitle = settings.subtitle && el( "p", { class: "agent-subtitle", text: settings.subtitle } );
 	const heading = el( "div", {}, title, subtitle );
-	const note = settings.note && el( "p", { class: "agent-note", text: settings.note } );
+	const noteText = [ settings.note, test && settings.testNote ].filter( Boolean ).join( " " );
+	const note = noteText && el( "p", { class: "agent-note", text: noteText } );
 	const head = el( "header", { class: `agent-head${ sticker ? "" : " agent-head-plain" }` }, sticker, heading, close );
 	const panel = el( "section", {
 		id: "agent-panel",
@@ -283,7 +287,7 @@ export function createSiteAgent( options = {} ) {
 			const response = await fetch( settings.endpoint, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify( { question, sessionId: state.sessionId, token: await nextToken() } )
+				body: JSON.stringify( { question, sessionId: state.sessionId, token: await nextToken(), ...( test ? { test: true } : {} ) } )
 			} );
 			if ( !response.ok ) {
 				const body = await response.json().catch( () => ( {} ) );
@@ -394,6 +398,28 @@ function el( tag, attrs = {}, ...children ) {
 	}
 	for ( const child of children ) if ( child ) node.append( child );
 	return node;
+}
+
+/**
+ * Test mode, for the site's owner: open any page with `?agent-test` (the `testParam` option)
+ * once, and this browser's questions are sent with `test: true` until a page is opened with
+ * `?agent-test=off`. The server logs them with `test: true`, so usage reports can leave them
+ * out. It's kept in localStorage, so it lasts across visits, networks and IP addresses.
+ * Anyone can turn it on, but all it does is mark their own questions.
+ */
+export function testMode( { testParam, storageKey }, { search = globalThis.location?.search ?? "", storage = globalThis.localStorage } = {} ) {
+	if ( !testParam ) return false;
+	const key = `${ storageKey }-test`;
+	try {
+		const value = new URLSearchParams( search ).get( testParam );
+		if ( value !== null ) {
+			if ( [ "off", "0", "false", "no" ].includes( value.toLowerCase() ) ) storage.removeItem( key );
+			else storage.setItem( key, "1" );
+		}
+		return storage.getItem( key ) === "1";
+	} catch {
+		return false; // no storage: test mode needs it
+	}
 }
 
 function safeUrl( href ) {

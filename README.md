@@ -145,7 +145,7 @@ A chunk looks like this:
 Install it in your site from GitHub (it isn't on npm), pinned to a release tag:
 
 ```sh
-pnpm add github:reverentgeek/mongodb-site-agent#v0.6.0
+pnpm add github:reverentgeek/mongodb-site-agent#v0.7.0
 ```
 
 ```js
@@ -162,7 +162,7 @@ For each `POST { question, sessionId, token }` it:
 4. Finds 20 candidates with `$vectorSearch`, or with hybrid search when `searchOptions.textIndex` is set, reranks them with `rerank-3` (in the pipeline, or through the API when a reranker is passed), and keeps the best 8 that score at least 0.55.
 5. If nothing clears the cutoff, it answers with a fixed "I can only answer questions about..." reply, with no LLM call. With tools on, a few exceptions, decided by code: a quest answer ("B" matches no page; code grades it, with no search and no LLM call), a question that names the quest ("Start the quest again") or comes right after one ended ("try again"), and a question that clears the same cutoff against the tools' descriptions ("Do you have a coupon code?").
 6. Otherwise it streams Claude Haiku 5.5's answer as newline-delimited JSON: a `sources` event, `text` events, then `done` (or `error`). Claude can call the tools along the way.
-7. Logs the question, top score, timing, token usage and any tools called to `questions`. Conversations expire a day after their last message, and logs, messages, rewards and rate-limit counters after 90 days, through TTL indexes (`pnpm run create-index` creates them).
+7. Logs the question, top score, timing, token usage and any tools called to `questions`. Questions from the widget's test mode (and from `scripts/ask.js`) are marked `test: true`, and so are the messages and rewards they lead to. Conversations expire a day after their last message, and logs, messages, rewards and rate-limit counters after 90 days, through TTL indexes (`pnpm run create-index` creates them).
 
 Try it without Netlify (Turnstile is skipped):
 
@@ -312,9 +312,22 @@ launcher.addEventListener( "click", agent.toggle );
 | `placeholder` | `"Ask a question"` | The input's placeholder. |
 | `art` | none | Your drawings as SVG markup: `ok`, `thinking`, `shrug`, `thinkingText`, and `thinkingDots`, plus `searching` (shown until the response starts, while the site is searched) and `working` (while a tool runs, from the server's `status` event) if you have them. With them, each answer gets a figure beside it, like a comic strip. Without them, the panel shows "Thinking…" and "…" instead. |
 | `errors` | English messages | Replacements for the error messages, keyed by HTTP status (`404`, or `429` for a host's per-minute limit), the server's error code (`daily-limit`), `failed`, or `verify`. The server's own message is used for a code with no replacement. |
+| `testParam`, `testNote` | `"agent-test"`, a short notice | Test mode, for you: open any page with `?agent-test` once, and this browser's questions are logged with `test: true` until you open one with `?agent-test=off`. The notice is added to the small print while it's on. Set `testParam` to `null` to turn test mode off. See [Leaving your own tests out](#leaving-your-own-tests-out). |
 | `storageKey`, `maxLength`, `container` | `"site-agent"`, `500`, `document.body` | Where the conversation is saved, the longest question, and where the panel goes. |
 
 Theme it with the custom properties at the top of `agent.css` (`--agent-ink`, `--agent-blue`, and the rest), and `--agent-font` for the font. [`examples/widget/index.html`](examples/widget/index.html) is a page with a plain button. Serve the repo (for example, `python3 -m http.server`) and open `/examples/widget/` to try it.
+
+### Leaving your own tests out
+
+Your own questions would skew what you learn from the log. Open any page of your site with `?agent-test` (`https://example.com/?agent-test`), then open the panel once: from then on, that browser sends `test: true` with each question, the small print says test mode is on, and the server logs each question with `test: true`. It's kept in localStorage, so it lasts across visits and networks. Do it once on each browser and device you test from, and open a page with `?agent-test=off` to stop. Questions from `scripts/ask.js` are always marked.
+
+Leave them out of a usage report with `{ test: { $ne: true } }`:
+
+```js
+db.questions.aggregate( [ { $match: { test: { $ne: true } } }, { $group: { _id: "$reason", count: { $sum: 1 } } } ] );
+```
+
+Anyone can turn test mode on, but all it does is mark their own questions, so the worst case is a visitor missing from your report. Rate limits and everything else work the same.
 
 To keep pages light, load the script and CSS on the first click instead of on every page. reverentgeek.com does that: its sticker button imports both from a small bundle the first time someone clicks it.
 

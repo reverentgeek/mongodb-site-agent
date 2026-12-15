@@ -91,7 +91,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 		} catch {
 			return json( 400, { error: "Send JSON with a question." } );
 		}
-		const { question, sessionId, token, error } = readBody( body );
+		const { question, sessionId, token, test, error } = readBody( body );
 		if ( error ) return json( 400, { error } );
 
 		if ( turnstileSecret && !( await verifyTurnstile( token, { secret: turnstileSecret, ip } ) ) ) {
@@ -129,6 +129,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 				ms: Date.now() - started,
 				createdAt: now,
 				expiresAt: new Date( now.getTime() + settings.logDays * DAY_MS ),
+				...( test ? { test: true } : {} ), // the owner testing, not a visitor
 				...fields
 			} );
 		};
@@ -210,6 +211,7 @@ export function createAskHandler( { db, anthropic, site, turnstileSecret = "", i
 			log,
 			ipHash,
 			sessionId,
+			test,
 			origin: new URL( request.url ).origin,
 			hits: relevant,
 			forceTool,

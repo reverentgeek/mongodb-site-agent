@@ -1,5 +1,6 @@
 // Asks the agent a question from the command line, through the same handler the Netlify
-// Function uses, and prints the streamed answer. Turnstile is skipped (no secret).
+// Function uses, and prints the streamed answer. Turnstile is skipped (no secret), and the
+// question is logged with `test: true`, so usage reports can leave it out.
 //
 //   node --env-file=.env scripts/ask.js "What is inkleaf?"
 //   node --env-file=.env scripts/ask.js --session <uuid> "How do I run it?"
@@ -49,7 +50,7 @@ try {
 			: {}
 	} );
 	const response = await handler(
-		new Request( "http://localhost/api/ask", { method: "POST", body: JSON.stringify( { question, sessionId } ) } ),
+		new Request( "http://localhost/api/ask", { method: "POST", body: JSON.stringify( { question, sessionId, test: true } ) } ),
 		{ ip: "127.0.0.1" }
 	);
 	if ( !response.ok ) {

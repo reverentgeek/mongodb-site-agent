@@ -67,8 +67,10 @@ const hit = ( url, score ) => ( { _id: `${ url }#0`, url, title: "A post", kind:
 
 describe( "guards", () => {
 	it( "validates the body", () => {
-		assert.deepEqual( readBody( { question: "  Hi?  ", sessionId: SESSION } ), { question: "Hi?", sessionId: SESSION, token: "" } );
+		assert.deepEqual( readBody( { question: "  Hi?  ", sessionId: SESSION } ), { question: "Hi?", sessionId: SESSION, token: "", test: false } );
 		assert.equal( readBody( { question: "" } ).error, "Ask a question." );
+		assert.equal( readBody( { question: "Hi", test: true } ).test, true );
+		assert.equal( readBody( { question: "Hi", test: "yes" } ).test, false );
 		assert.match( readBody( { question: "x".repeat( 501 ) } ).error, /500 characters/ );
 		assert.equal( readBody( { question: "Hi", sessionId: "not-a-uuid" } ).sessionId, null );
 	} );
@@ -234,6 +236,14 @@ describe( "ask handler", () => {
 		await events( await ask( post( { question: "Hi, do you draw dogs?" } ) ) );
 		assert.equal( anthropic.calls.length, 2 );
 		assert.equal( data.pipelines.length, 2 );
+	} );
+
+	it( "marks a question from test mode in the log, and only that one", async () => {
+		const { db, data } = fakeDb();
+		const ask = createAskHandler( { db, anthropic: fakeAnthropic( "" ), site } );
+		await events( await ask( post( { question: "hi", test: true } ) ) );
+		await events( await ask( post( { question: "hi" } ) ) );
+		assert.deepEqual( data.questions.map( q => q.test ), [ true, undefined ] );
 	} );
 
 	it( "declines a question its own site quotes, with no search and no LLM call", async () => {

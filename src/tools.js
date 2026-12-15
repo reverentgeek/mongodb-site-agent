@@ -132,7 +132,7 @@ export function questTools( { questions, code, reward, howToUse = "", length = Q
 				return { ...quest, index: next };
 			}
 			emit( `${ cheer ?? `All ${ length } right!` } Here's your code for ${ reward }: **${ code }**${ howToUse ? `\n\n${ howToUse }` : "" }` );
-			await ctx.db.collection( "rewards" ).insertOne( { ipHash: ctx.ipHash, sessionId: ctx.sessionId, createdAt: new Date(), expiresAt: ctx.expiresAt } );
+			await ctx.db.collection( "rewards" ).insertOne( { ipHash: ctx.ipHash, sessionId: ctx.sessionId, ...( ctx.test ? { test: true } : {} ), createdAt: new Date(), expiresAt: ctx.expiresAt } );
 			return { ...quest, status: "passed" };
 		},
 
@@ -239,7 +239,7 @@ export function messageTools( { owner, deliver, perDay = MESSAGE_DEFAULTS.perDay
 			if ( await overDailyLimit( ctx.rateLimits, `message:${ ctx.ipHash }`, { limit: perDay } ) ) {
 				return "Sorry, that's the limit for messages today, so I didn't send it. Try again tomorrow.";
 			}
-			const doc = { ...draft, sessionId: ctx.sessionId, ipHash: ctx.ipHash, createdAt: new Date(), expiresAt: ctx.expiresAt, delivered: false };
+			const doc = { ...draft, sessionId: ctx.sessionId, ipHash: ctx.ipHash, ...( ctx.test ? { test: true } : {} ), createdAt: new Date(), expiresAt: ctx.expiresAt, delivered: false };
 			const { insertedId } = await ctx.db.collection( "messages" ).insertOne( doc );
 			if ( deliver ) {
 				try {

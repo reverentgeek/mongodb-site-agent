@@ -45,7 +45,7 @@ function html( node ) {
 	return `<${ node.tag }${ attrs }>${ inner }</${ node.tag }>`;
 }
 
-let renderMarkdown;
+let renderMarkdown, testMode;
 
 before( async () => {
 	globalThis.document = {
@@ -54,7 +54,7 @@ before( async () => {
 		createTextNode: text => ( { tag: "#text", text } )
 	};
 	globalThis.location = { href: "https://site.test/", origin: "https://site.test" };
-	( { renderMarkdown } = await import( "../widget/agent.js" ) );
+	( { renderMarkdown, testMode } = await import( "../widget/agent.js" ) );
 } );
 
 const render = markdown => html( renderMarkdown( markdown ) );
@@ -104,5 +104,31 @@ describe( "renderMarkdown", () => {
 			render( "- *first*\n- second\n\n```\nnpm test\n```" ),
 			"<ul><li><em>first</em></li><li>second</li></ul><pre><code>npm test</code></pre>"
 		);
+	} );
+} );
+
+describe( "test mode", () => {
+	const settings = { testParam: "agent-test", storageKey: "site-agent" };
+	const memory = () => {
+		const items = new Map();
+		return { getItem: k => items.get( k ) ?? null, setItem: ( k, v ) => items.set( k, v ), removeItem: k => items.delete( k ) };
+	};
+
+	it( "turns on with ?agent-test, stays on across pages, and turns off with ?agent-test=off", () => {
+		const storage = memory();
+		assert.equal( testMode( settings, { search: "", storage } ), false );
+		assert.equal( testMode( settings, { search: "?agent-test", storage } ), true );
+		assert.equal( testMode( settings, { search: "?utm_source=x", storage } ), true );
+		assert.equal( testMode( settings, { search: "?agent-test=off", storage } ), false );
+		assert.equal( testMode( settings, { search: "", storage } ), false );
+	} );
+
+	it( "is off without storage, or with testParam set to null", () => {
+		const denied = () => {
+			throw new Error( "denied" );
+		};
+		const broken = { getItem: denied, setItem: denied };
+		assert.equal( testMode( settings, { search: "?agent-test", storage: broken } ), false );
+		assert.equal( testMode( { ...settings, testParam: null }, { search: "?agent-test", storage: memory() } ), false );
 	} );
 } );

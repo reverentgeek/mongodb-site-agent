@@ -5,7 +5,10 @@ import { createHash } from "node:crypto";
 export const MAX_QUESTION_LENGTH = 500;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Validates the request body. Returns `{ question, sessionId, token }` or `{ error }`. */
+/**
+ * Validates the request body. Returns `{ question, sessionId, token, test }` or `{ error }`.
+ * `test` is true when the widget is in test mode, so logs can leave the owner's own questions out.
+ */
 export function readBody( body ) {
 	if ( !body || typeof body !== "object" ) return { error: "Send JSON with a question." };
 	const question = typeof body.question === "string" ? body.question.trim() : "";
@@ -13,7 +16,7 @@ export function readBody( body ) {
 	if ( question.length > MAX_QUESTION_LENGTH ) return { error: `Questions can be up to ${ MAX_QUESTION_LENGTH } characters.` };
 	const sessionId = typeof body.sessionId === "string" && SESSION_ID.test( body.sessionId ) ? body.sessionId.toLowerCase() : null;
 	const token = typeof body.token === "string" ? body.token : "";
-	return { question, sessionId, token };
+	return { question, sessionId, token, test: body.test === true };
 }
 
 /** A salted hash of the visitor's IP address: enough to count requests, not to identify anyone. */
